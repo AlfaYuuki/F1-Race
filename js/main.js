@@ -246,6 +246,7 @@ function retrigger(selector, className) {
   void element.offsetWidth; // restart the CSS animation
   element.classList.add(className);
 }
+const clampPercent = value => Math.max(0, Math.min(100, value));
 let driveThruActive = false;
 // Race control banner: flag state, speed cap, rule reminders and the penalty ledger.
 function updateRaceControlHud(rc, penalties, retired, state, formation) {
@@ -278,7 +279,7 @@ function setFlag(selector, className, on) {
   if (element && element.classList.contains(className) !== !!on) element.classList.toggle(className, !!on);
 }
 let lastAnimatedPosition = 0, lastAnimatedGear = '', lastAnimatedLap = '', flashPlayerRow = false;
-function animateHud({ playerPosition, displayGear, lastLap, lastLapMs, bestLapMs, fuel, tireWear, damage, state }) {
+function animateHud({ playerPosition, displayGear, lastLap, lastLapMs, bestLapMs, fuel, tireWear, damage, state, vehicle }) {
   if (state !== 'running') { lastAnimatedPosition = 0; return; }
   if (playerPosition && lastAnimatedPosition && playerPosition !== lastAnimatedPosition) {
     retrigger('#position-label', playerPosition < lastAnimatedPosition ? 'pos-up' : 'pos-down');
@@ -296,11 +297,11 @@ function animateHud({ playerPosition, displayGear, lastLap, lastLapMs, bestLapMs
   setFlag('#fuel-value', 'is-warning', fuel < 15);
   setFlag('#tyre-value', 'is-warning', tireWear > 75);
   setFlag('#damage-value', 'is-warning', damage > 45);
-  setFlag('#pit-button', 'is-suggested', (tireWear > 70 || fuel < 20 || damage > 50));
+  setFlag('#pit-button', 'is-suggested', (tireWear > 70 || fuel < 20 || damage > 50 || (vehicle && (vehicle.brakeWear > 75 || vehicle.engineWear > 70 || vehicle.engineTemp > 124))));
 }
 
 const game = createGame(canvas, {
-  onUpdate: ({ speed, rpm, gear, lap, totalLaps = TOTAL_LAPS, sessionType, time, state, position, standings, offRoad, lastLap, bestLap, lastLapMs, bestLapMs, sector, sectorTime, fuel, tireWear, compound, damage, pitStops, pitPhase, raceControl, penalties, retired, formation, weather, track, throttle, skid, telemetry = {} }) => {
+  onUpdate: ({ speed, rpm, gear, lap, totalLaps = TOTAL_LAPS, sessionType, time, state, position, standings, offRoad, lastLap, bestLap, lastLapMs, bestLapMs, sector, sectorTime, fuel, tireWear, compound, damage, pitStops, pitPhase, raceControl, penalties, retired, formation, vehicle, weather, track, throttle, skid, telemetry = {} }) => {
     const raceOrder = standings || [];
     const playerPosition = raceOrder.length ? raceOrder.findIndex(driver => driver.isPlayer || driver.id === 'player') + 1 : position;
     const displayGear = speed < 8 ? 'N' : gear;
@@ -308,7 +309,7 @@ const game = createGame(canvas, {
     const engineerAlert = raceEngineer.update({
       state, position:playerPosition, standings, lap, totalLaps,
       fuel, tireWear, compound, damage, offRoad, weather, sector, sectorTime, pitPhase,
-      lastLapMs, bestLapMs, fuelFlow:live.fuelFlow, telemetry:live, speed, now:performance.now()
+      lastLapMs, bestLapMs, fuelFlow:live.fuelFlow, telemetry:live, vehicle, speed, now:performance.now()
     });
     if (engineerAlert) showEngineerAlert(engineerAlert);
 
@@ -354,13 +355,22 @@ const game = createGame(canvas, {
       setText('#surface-grip-value', Math.round((track?.grip??1)*100)+'%');
       setText('#tyre-temp-value', Math.round(Number(live.tyreTemp)||0)+'°C');
       setText('#brake-temp-value', Math.round(Number(live.brakeTemp)||0)+'°C');
+      if (vehicle) {
+        setText('#engine-temp-value', Math.round(vehicle.engineTemp) + '°C');
+        setText('#brake-wear-value', Math.round(vehicle.brakeWear) + '%');
+        setText('#gearbox-wear-value', Math.round(vehicle.gearboxWear) + '%');
+        setText('#weight-balance-value', Math.round(clampPercent(50 - vehicle.pitch * 8)) + '%');
+        setAttr('#engine-temp-value', 'data-stage', vehicle.engineTemp >= 118 && vehicle.stages.engine === 'ok' ? 'warning' : vehicle.stages.engine);
+        setAttr('#brake-wear-value', 'data-stage', vehicle.stages.brakes);
+        setAttr('#gearbox-wear-value', 'data-stage', vehicle.stages.gearbox);
+      }
       setText('#fuel-flow-value', (Number(live.fuelFlow)||0).toFixed(2)+'%/MIN');
       const driveThru = !!(penalties && penalties.pendingDriveThrough);
       setText('#pit-button', pitPhase ? (pitPhase==='service'?'IN BOX':(driveThru||pitPhase==='entry'&&driveThruActive?'DRIVE-THRU':'PIT '+pitPhase.toUpperCase())) : (driveThru ? 'DRIVE-THRU ↗' : 'BOX ↗'));
       setDisabled('#pit-button', state!=='running' || (!!raceControl && !raceControl.pitsOpen));
       setFlag('#pit-button', 'is-penalty', driveThru);
       updateRaceControlHud(raceControl, penalties, retired, state, formation);
-      animateHud({ playerPosition: playerPosition || position, displayGear, lastLap, lastLapMs, bestLapMs, fuel, tireWear, damage, state });
+      animateHud({ playerPosition: playerPosition || position, displayGear, lastLap, lastLapMs, bestLapMs, fuel, tireWear, damage, state, vehicle });
     }
     audio.update(rpm, throttle ?? 0, gear, state === 'running', { skid: skid ?? 0, rain: weather?.rain ?? 0 });
     if (state === 'finished') {

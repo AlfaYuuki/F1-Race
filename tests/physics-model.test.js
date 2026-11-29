@@ -20,7 +20,7 @@ test('tyres warm up with speed and load, and a fresh stop leaves them pre-warmed
   const physics = createPhysics();
   const start = physics.tyreTemp;
   run(physics, 600, ['accelerate']);
-  assert.ok(physics.tyreTemp > start + 10);
+  assert.ok(physics.tyreTemp > start + 8); // gear-shift power dips (M30) trim top speed slightly
   physics.tyreTemp = 120;
   physics.applyPitService('MEDIUM', 100, true);
   assert.ok(physics.tyreTemp < 80);

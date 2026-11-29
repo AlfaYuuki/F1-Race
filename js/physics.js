@@ -1,3 +1,4 @@
+import { createVehicle } from './vehicle.js';
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 // Calibrated against the sampled Fuji layout: a full tank supports one 12.5-lap stint.
 const FUEL_BURN_BASE = 0.06;
@@ -53,6 +54,7 @@ export function createPhysics() {
   return {
     speed: 0, playerX: 0, distance: 0, offRoad: false, lateralVelocity: 0, rpm: 850, gear: 1,
     fuel: 100, tireWear: 0, compound: 'MEDIUM', damage: 0, pitStops: 0,
+    vehicle: createVehicle(), vehicleEffects: null,
     tyreTemp: START_TYRE_TEMP, brakeTemp: START_BRAKE_TEMP, downforce: 0, draft: 0, wheelspin: 0,
     driftAngle: 0, driftTime: 0, driftScore: 0, driftChain: 0, driftTotal: 0, driftBest: 0, driftIdle: 0, spinTimer: 0, driftBanked: 0, spinEvent: 0,
     telemetry: { throttle:0, brake:0, steering:0, lateralG:0, longitudinalG:0, grip:100, fuelFlow:0 },
@@ -63,11 +65,15 @@ export function createPhysics() {
       const previousFuel = this.fuel;
       const accelerating = input.has('accelerate'), braking = input.has('brake');
       const stats = this.carConfig.stats;
+      // Mechanical condition (engine heat/wear, brake pads, gearbox, weight transfer, aero damage) shapes the drive.
+      const fx = this.vehicleEffects || this.vehicle.effects(this.damage, this.carConfig.setup?.aero ?? 50);
       const weatherGrip = clamp(Number(options.weatherGrip) || 1, .5, 1.05);
       const trackGrip = clamp(Number(options.trackGrip) || 1, .5, 1.08);
       const weatherWear = clamp(Number(options.weatherWear) || 1, .8, 1.5);
       const regulationCap = Number.isFinite(Number(options.speedCap)) && options.speedCap != null ? Math.max(0, Number(options.speedCap)) : null;
-      const maxSpeed = options.pitLimiter ? 80 : regulationCap != null ? Math.min(regulationCap, this.fuel <= 0 ? 95 : 330 * stats.power) : options.safetyCar ? 125 : options.yellowFlag ? 170 : (this.fuel <= 0 ? 95 : 330 * stats.power);
+      const mechanicalCap = fx.topSpeedCap == null ? Infinity : fx.topSpeedCap;
+      const rawMaxSpeed = options.pitLimiter ? 80 : regulationCap != null ? Math.min(regulationCap, this.fuel <= 0 ? 95 : 330 * stats.power) : options.safetyCar ? 125 : options.yellowFlag ? 170 : (this.fuel <= 0 ? 95 : 330 * stats.power);
+      const maxSpeed = Math.min(rawMaxSpeed, mechanicalCap);
       const speedFactor = 1 - this.speed / (maxSpeed + 30);
       const aeroSetup = this.carConfig.setup?.aero ?? 50;
       const draft = clamp(Number(options.draft) || 0, 0, 1);
@@ -76,17 +82,17 @@ export function createPhysics() {
       const lightness = 1 + (100 - this.fuel) / 100 * .05;
       // Traction: at low speed a car on cold/worn tyres or grass cannot put all its power down.
       const tractionGrip = clamp(this.lastGrip ?? 1, 0, 1.2);
-      const tractionLimit = clamp(tractionGrip / .95, .55, 1);
+      const tractionLimit = clamp(tractionGrip * fx.rearGrip / .95, .55, 1);
       const launchZone = clamp(1 - this.speed / 150, 0, 1);
       this.wheelspin = accelerating ? (1 - tractionLimit) * launchZone : 0;
-      const throttle = accelerating ? (this.fuel > 0 ? 118 * stats.power : 24) * Math.max(.18, speedFactor) * lightness * (1 - this.wheelspin) : 0;
+      const throttle = accelerating ? (this.fuel > 0 ? 118 * stats.power : 24) * Math.max(.18, speedFactor) * lightness * (1 - this.wheelspin) * fx.power : 0;
       // Higher wing settings add drag, slipstream removes up to 18% of it.
-      const aeroDrag = 1 + (aeroSetup - 50) / 50 * .12;
+      const aeroDrag = (1 + (aeroSetup - 50) / 50 * .12) * fx.dragMult;
       const drag = (7 + this.speed * .105) * aeroDrag * (1 - .18 * draft);
-      const brakeForce = braking ? 245 * stats.braking * brakeFade(this.brakeTemp) * lightness : 0;
+      const brakeForce = braking ? 245 * stats.braking * brakeFade(this.brakeTemp) * lightness * fx.brake : 0;
       this.speed = clamp(this.speed + (throttle - drag - brakeForce) * dt, 0, maxSpeed);
       const airflow = clamp(this.speed / 330, 0, 1);
-      const brakeHeat = braking ? clamp(previousSpeed / 330, 0, 1) * 800 : 0;
+      const brakeHeat = braking ? clamp(previousSpeed / 330, 0, 1) * 800 * fx.brakeHeatMult : 0;
       this.brakeTemp = clamp(this.brakeTemp + (brakeHeat - (this.brakeTemp - AMBIENT_TEMP) * (.25 + airflow * .6)) * dt, AMBIENT_TEMP, 1100);
       if (this.fuel > 0 && this.speed > 2) {
         this.fuel = Math.max(0, this.fuel - (FUEL_BURN_BASE + this.speed / 330 * FUEL_BURN_SPEED) * dt);
@@ -99,7 +105,7 @@ export function createPhysics() {
       const setupGrip = .92 + (this.carConfig.setup?.aero ?? 50) / 625;
       const suspensionGrip = .94 + (this.carConfig.setup?.suspension ?? 50) / 800;
       // Downforce rises with the square of speed (scaled by wing setup) and is lost in dirty air.
-      this.downforce = clamp((aeroSetup / 50) * airflow * airflow * (1 - .6 * draft), 0, 1.6);
+      this.downforce = clamp((aeroSetup / 50) * airflow * airflow * (1 - .6 * draft) * fx.downforceMult, 0, 1.6);
       const downforceGrip = 1 + this.downforce * .10;
       const tyreGrip = thermal.grip * downforceGrip * COMPOUNDS[this.compound].grip * (1 - this.tireWear / 100 * .62) * stats.grip * setupGrip * suspensionGrip * weatherGrip * trackGrip;
       const damageGrip = 1 - this.damage / 100 * .42;
@@ -107,7 +113,7 @@ export function createPhysics() {
       this.lastGrip = grip;
       // Heavy braking while turning loads the front axle and unloads the rear: less bite on turn-in.
       const turnInPenalty = braking ? 1 - .15 * Math.abs(steer) : 1;
-      const steeringResponse = (1.15 + velocityRatio * 1.5) * grip * turnInPenalty;
+      const steeringResponse = (1.15 + velocityRatio * 1.5) * grip * turnInPenalty * fx.frontGrip * (1 - fx.rollLoss);
       this.lateralVelocity += steer * steeringResponse * dt;
       const diffStability = .9 + (this.carConfig.setup?.differential ?? 50) / 500;
       this.lateralVelocity *= Math.max(0, 1 - dt * (3.2 + velocityRatio * 1.2) * diffStability);
@@ -139,6 +145,12 @@ export function createPhysics() {
       this.gear = this.speed < 8 ? 1 : Math.min(8, Math.max(1, Math.floor(this.speed / 42) + 1));
       const gearProgress = (this.speed - (this.gear - 1) * 42) / 42;
       this.rpm = Math.round(Math.max(850, Math.min(12000, 900 + gearProgress * 9300 + (accelerating ? 650 : 0))));
+      this.vehicleEffects = this.vehicle.step({
+        dt, speed: this.speed, throttle: accelerating, braking, rpm: this.rpm, gear: this.gear,
+        longG: longitudinalG, lateralG, steer, offRoad: this.offRoad, draft,
+        damage: this.damage, suspension: this.carConfig.setup?.suspension ?? 50, brakeTemp: this.brakeTemp,
+        ambient: options.ambient, scale: options.vehicleWearScale
+      });
     },
     updateDrift(dt, steer, grip, braking, accelerating, curve, velocityRatio) {
       const diff = this.carConfig.setup?.differential ?? 50;
@@ -184,8 +196,13 @@ export function createPhysics() {
       return events;
     },
     getTelemetry() { return { ...this.telemetry }; },
+    // Mechanical condition for the HUD, race engineer and failure handling.
+    getVehicle() {
+      const c = this.vehicle.condition(this.damage);
+      return { engineTemp: c.engineTemp, engineWear: c.engineWear, brakeWear: c.brakeWear, gearboxWear: c.gearboxWear, pitch: c.pitch, roll: c.roll, stages: c.stages, failure: c.failure, vehicleWorst: c.worst };
+    },
     getDynamics() {
-      return { tyreTemp: this.tyreTemp, brakeTemp: this.brakeTemp, downforce: this.downforce, draft: this.draft, wheelspin: this.wheelspin, driftAngle: this.driftAngle, driftScore: Math.round(this.driftScore), driftChain: this.driftChain, driftTotal: this.driftTotal };
+      return { tyreTemp: this.tyreTemp, brakeTemp: this.brakeTemp, downforce: this.downforce, draft: this.draft, wheelspin: this.wheelspin, driftAngle: this.driftAngle, driftScore: Math.round(this.driftScore), driftChain: this.driftChain, driftTotal: this.driftTotal, ...this.getVehicle() };
     },
     impact(direction = 1, severity = 1) {
       const force = clamp(Number.isFinite(severity) ? severity : 1, .15, 1);
@@ -201,12 +218,15 @@ export function createPhysics() {
       this.tireWear = 0;
       this.tyreTemp = START_TYRE_TEMP + 8; // fresh tyres leave the box pre-warmed
       this.brakeTemp = Math.min(this.brakeTemp, 260); // brakes cool during the stop
+      this.vehicle.service({ brakes: true, cool: true, gearbox: repair ? .25 : 0 });
+      this.vehicleEffects = null;
       this.fuel = clamp(Number(fuelTarget) || this.fuel, this.fuel, 100);
       if (repair) this.damage = 0;
       this.pitStops += 1;
     },
     reset() {
       this.speed = 0; this.playerX = 0; this.distance = 0; this.offRoad = false;
+      this.vehicle.reset(); this.vehicleEffects = null;
       this.lateralVelocity = 0; this.rpm = 850; this.gear = 1;
       this.fuel = 100; this.tireWear = 0; this.compound = 'MEDIUM'; this.damage = 0; this.pitStops = 0;
       this.tyreTemp = START_TYRE_TEMP; this.brakeTemp = START_BRAKE_TEMP; this.downforce = 0; this.draft = 0; this.wheelspin = 0; this.lastGrip = 1;

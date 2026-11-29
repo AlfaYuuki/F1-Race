@@ -1,4 +1,4 @@
-import { retirementHazard, pickRetirementReason } from './regulations.js';
+import { createVehicle, gearForSpeed, rpmForSpeed, FAILURE } from './vehicle.js';
 import { getDriverPersonality, calculatePersonalityPace, calculateTyreWearMultiplier, shouldAttemptOvertake, getDefensiveLaneOffset } from './ai-personalities.js';
 
 const DRIVER_DATA = [
@@ -33,15 +33,21 @@ const RELATIONSHIPS=Object.freeze({
   williams:['muller','garcia']
 });
 
+// Deterministic per-car reliability: most cars are sound, a few have a marginal cooling system or a fragile gearbox.
+function reliabilityProfile(data) {
+  const hash=[...String(data.id)].reduce((n,ch)=>n*31+ch.charCodeAt(0),7)>>>0;
+  return {durability:.92+(data.skill||.5)*.16,coolingFault:hash%6===0?29:0,gearboxFactor:hash%7===1?7:1};
+}
 export function createOpponents(lapDistance=4563) {
   let selectedGridPosition=10;
-  let pendingRetirements=[],pendingPenalties=[];
+  let pendingRetirements=[],pendingPenalties=[],mechanical=[];
   const drivers=DRIVER_DATA.map(data=>({
     ...data, personality:getDriverPersonality(data.id), distance:0, speed:0,
     currentLane:data.lane,targetLane:data.lane,gridPosition:0,launchTimer:0,
     overtakes:0,overtakeTargetId:null,fuel:100,tireWear:0,compound:'MEDIUM',
     pitTimer:0,pitStops:0,pressure:0,mistakes:0,relationshipMemory:Object.create(null),
     mistakeCooldown:0,defending:false,stintLaps:0,
+    vehicle:createVehicle(reliabilityProfile(data)),fx:null,mechanical:[],
     retired:false,retiredReason:null,parked:false,retireClock:0,fresh:false,
     penaltySeconds:0,timePenalty:0,trackLimitCount:0,driveThrough:null,gridDistance:0
   }));
@@ -84,9 +90,11 @@ export function createOpponents(lapDistance=4563) {
     const tyreNeed=driver.tireWear>=78;
     const weatherNeed=(wetMismatch||dryMismatch)&&driver.pitStops<3;
     const strategicWindow=remaining>3&&driver.stintLaps>=5&&driver.tireWear>=58&&driver.tireWear<78;
+    const vs=driver.vehicle.state;
+    const mechNeed=vs.brakeWear>=78||vs.engineTemp>=124||vs.engineWear>=70;
     if(driver.pitStops>=3)return null;
-    if(!(fuelNeed||tyreNeed||weatherNeed||strategicWindow))return null;
-    return {reason:fuelNeed?'fuel':tyreNeed?'tyres':weatherNeed?'weather':'strategy',
+    if(!(fuelNeed||tyreNeed||weatherNeed||mechNeed||strategicWindow))return null;
+    return {reason:fuelNeed?'fuel':tyreNeed?'tyres':weatherNeed?'weather':mechNeed?'mechanical':'strategy',
       compound:rain>=.58?'INTER':remaining<=5?'SOFT':driver.personality.tyreCare>.88?'HARD':'MEDIUM'};
   }
   function update(dt,playerDistance,curveAt,weather={}) {
@@ -109,18 +117,20 @@ export function createOpponents(lapDistance=4563) {
       }
       if(halted) {
         driver.speed=Math.max(0,driver.speed-step*95);
+        const before=driver.distance;
         driver.distance+=driver.speed/3.6*step;
+        // Suspended race: running order is frozen, nobody can slip past the car in front while stopping.
+        const front=drivers.filter(c=>c!==driver&&!c.retired&&c.distance>before).sort((a,b)=>a.distance-b.distance)[0];
+        if(front)driver.distance=Math.min(driver.distance,Math.max(before,front.distance-3));
         driver.launchTimer=.2+(1-driver.skill)*.7;
         continue;
       }
-      if(retirementsOn&&driver.launchTimer===0&&driver.pitTimer===0) {
-        const hazard=retirementHazard({tireWear:driver.tireWear,mistakes:driver.mistakes,risk:driver.personality.risk});
-        if(Math.random()<hazard*step*(weather.retirementScale??1)) {
-          const failure=pickRetirementReason();
-          driver.retired=true;driver.retiredReason=failure.reason;driver.retireSeverity=failure.severity;driver.retireClock=0;
-          pendingRetirements.push({id:driver.id,name:driver.name,reason:failure.reason,severity:failure.severity,distance:driver.distance});
-          continue;
-        }
+      // Mechanical failures are the end of a progressive chain (warning -> critical -> failed), never a dice roll.
+      if(retirementsOn&&driver.vehicle.failure&&driver.launchTimer===0&&driver.pitTimer===0) {
+        const failure=driver.vehicle.failure;
+        driver.retired=true;driver.retiredReason=failure.reason;driver.retireSeverity=failure.severity;driver.retireClock=0;
+        pendingRetirements.push({id:driver.id,name:driver.name,reason:failure.reason,severity:failure.severity,distance:driver.distance});
+        continue;
       }
       driver.mistakeCooldown=Math.max(0,driver.mistakeCooldown-step);
       if(driver.launchTimer>0) {
@@ -134,6 +144,7 @@ export function createOpponents(lapDistance=4563) {
         driver.speed=Math.max(0,driver.speed-step*85);
         if(driver.pitTimer===0) {
           driver.fuel=100;driver.tireWear=0;driver.pitStops++;
+          driver.vehicle.service({brakes:true,cool:true,gearbox:.2});
           driver.stintLaps=0;driver.compound=driver.pitCompound|| (weather.rain>=.58?'INTER':'MEDIUM');driver.pitCompound=null;
         }
         driver.distance+=driver.speed/3.6*step;
@@ -190,11 +201,15 @@ export function createOpponents(lapDistance=4563) {
       const surface=weather.trackEvolution?.sample?.(progress,driver.currentLane)||{grip:1};
       const surfacePenalty=Math.max(0,1-(Number(surface.grip)||1))*34;
       const wetPenalty=(weather.rain||0)*(driver.compound==='INTER'?5:32*(1-driver.personality.wetSkill*.35));
-      const cornerPenalty=curve*(15+(1-driver.skill)*27)*(1.08-driver.personality.consistency*.12);
+      const fx=driver.fx||driver.vehicle.effects(0);
+      const cornerPenalty=curve*(15+(1-driver.skill)*27)*(1.08-driver.personality.consistency*.12)*(1+(1-fx.brake)*1.5);
       const wearPenalty=driver.tireWear*.13;
       const pressurePenalty=driver.pressure*(1-driver.personality.consistency)*2.2;
       const safePace=cap;
       let targetSpeed=clamp(driver.pace+rhythm+draftBonus-cornerPenalty-surfacePenalty-wetPenalty-wearPenalty-pressurePenalty,Math.min(125,safePace),safePace);
+      // Same mechanical rules as the player: a hot or worn engine and a damaged gearbox slow the car down.
+      targetSpeed*=1-(1-fx.enginePower)*.5;
+      if(fx.topSpeedCap!=null)targetSpeed=Math.min(targetSpeed,fx.topSpeedCap);
 
       // Deterministic, infrequent pressure errors: no random frame-to-frame jitter.
       const phase=Math.floor(driver.distance/95)+driver.id.length*17;
@@ -225,11 +240,22 @@ export function createOpponents(lapDistance=4563) {
       }
       if(rc&&rc.bunch&&ahead&&ahead.gap<26)targetSpeed=Math.min(targetSpeed,Math.max(60,(Number(ahead.speed)||targetSpeed)*(ahead.gap<14?.82:.96)));
       if(rc&&rc.overtaking===false){driver.overtakeTargetId=null;}
+      const speedBefore=driver.speed;
       driver.speed+=(targetSpeed-driver.speed)*Math.min(1,step*(1.1+driver.skill*1.5));
       const previousDistance=driver.distance;
       driver.distance+=driver.speed/3.6*step;
       // Under any neutralisation nobody may pass: a car can never move ahead of the car in front of it.
       if(rc&&rc.overtaking===false&&ahead&&!ahead.retired&&ahead.id!=='player')driver.distance=Math.min(driver.distance,Math.max(previousDistance,ahead.distance-3));
+      // Step the shared vehicle model with this car's inputs (inferred from its target speed).
+      {
+        const decel=(speedBefore-driver.speed)/step;                       // km/h per second
+        const braking=decel>3,throttle=!braking&&targetSpeed>=driver.speed-3;
+        driver.fx=driver.vehicle.step({dt:step,speed:driver.speed,throttle,braking,rpm:rpmForSpeed(driver.speed,throttle),gear:gearForSpeed(driver.speed),
+          longG:(driver.speed-speedBefore)/3.6/step/9.81,lateralG:curve*(driver.speed/330)*3,steer:curve,offRoad:false,draft:0,damage:0,
+          suspension:50,brakeIntensity:3,brakeTemp:braking?560+driver.speed:300,ambient:Number(weather.temperature)>0?Math.min(40,Number(weather.temperature)):25,
+          scale:(Number(weather.retirementScale)||1)*(.85+(driver.personality.risk||.5)*.5)});
+        for(const event of driver.vehicle.drainEvents())if(event.stage!=='ok')mechanical.push({id:driver.id,name:driver.name,part:event.part,stage:event.stage,label:event.label,reason:event.reason});
+      }
       if(driver.overtakeTargetId) {
         const target=traffic.find(car=>car.id===driver.overtakeTargetId);
         if(target&&previousDistance<=target.distance&&driver.distance>target.distance) {
@@ -257,7 +283,7 @@ export function createOpponents(lapDistance=4563) {
       d.launchTimer=.16+(1-d.skill)*.62;d.overtakes=0;d.overtakeTargetId=null;
       d.fuel=100;d.tireWear=0;d.compound='MEDIUM';d.pitTimer=0;d.pitStops=0;
       d.pressure=0;d.mistakes=0;d.mistakeCooldown=0;d.defending=false;d.stintLaps=0;
-      d.penaltySeconds=0;d.timePenalty=0;d.trackLimitCount=0;d.driveThrough=null;pendingPenalties=[];d.retired=false;d.retiredReason=null;d.retireSeverity=0;d.parked=false;d.retireClock=0;d.pitUnderSC=false;d.collisionEnabled=true;pendingRetirements=[];d.relationshipMemory=Object.create(null);d.pitReason=null;d.pitCompound=null;d.lastMistake=null;
+      d.vehicle.reset();d.fx=null;mechanical=[];d.penaltySeconds=0;d.timePenalty=0;d.trackLimitCount=0;d.driveThrough=null;pendingPenalties=[];d.retired=false;d.retiredReason=null;d.retireSeverity=0;d.parked=false;d.retireClock=0;d.pitUnderSC=false;d.collisionEnabled=true;pendingRetirements=[];d.relationshipMemory=Object.create(null);d.pitReason=null;d.pitCompound=null;d.lastMistake=null;
     }
     return {playerGridPosition:selectedGridPosition,grid:getStandings(0)};
   }
@@ -300,6 +326,7 @@ export function createOpponents(lapDistance=4563) {
   function finishFormation() {
     for(const d of drivers){d.distance=d.gridDistance;d.speed=0;d.launchTimer=.16+(1-d.skill)*.62;}
   }
+  function drainMechanical() { const out=mechanical; mechanical=[]; return out; }
   function drainRetirements() { const out=pendingRetirements; pendingRetirements=[]; return out; }
   // Is a stopped (not yet recovered) car still blocking the track?
   function blockingCar() { return drivers.find(d=>d.retired&&!d.parked&&d.retireSeverity>=2)||null; }
@@ -314,5 +341,5 @@ export function createOpponents(lapDistance=4563) {
     });
     return {playerDistance:playerNew,gridSlot:field.findIndex(c=>c.isPlayer)+1};
   }
-  return {drivers,update,getStandings,reset,drainRetirements,drainPenalties,awardDriveThrough,startFormation,formationStep,finishFormation,blockingCar,formUpGrid};
+  return {drivers,update,getStandings,reset,drainRetirements,drainMechanical,drainPenalties,awardDriveThrough,startFormation,formationStep,finishFormation,blockingCar,formUpGrid};
 }

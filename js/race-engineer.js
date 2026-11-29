@@ -70,7 +70,8 @@ export function createRaceEngineer(options={}) {
     const compound=String(snapshot.compound||'MEDIUM').toUpperCase();
     const telemetry=snapshot.telemetry||{};
     const candidates=[];
-    const pitPlan=evaluatePitStrategy({lap,totalLaps,fuel,tireWear:wear,compound,damage,weather,lastLapMs:lapMs,fuelFlow:averageFuelFlow});
+    const vehicle=snapshot.vehicle||{};
+    const pitPlan=evaluatePitStrategy({lap,totalLaps,fuel,tireWear:wear,compound,damage,vehicle,weather,lastLapMs:lapMs,fuelFlow:averageFuelFlow});
     if(pitPlan.requiredStop&&typeof document!=='undefined'&&document.querySelector('#pit-dialog')?.hidden!==false){
       const compoundInput=document.querySelector('#pit-compound');
       const fuelInput=document.querySelector('#pit-fuel');
@@ -79,7 +80,7 @@ export function createRaceEngineer(options={}) {
       if(fuelInput)fuelInput.value=String(pitPlan.fuelTarget);
       if(fuelOutput)fuelOutput.textContent=pitPlan.fuelTarget+'%';
     }
-    if(pitPlan.requiredStop&&(pitPlan.urgency==='BOX NOW'||wear>=70||rain>=.58||(rain<=.08&&compound==='INTER')||damage>=28||fuel<=8||(pitPlan.fuelRange!==null&&pitPlan.fuelRange<2.5)))candidates.push({key:'pit-strategy',level:pitPlan.urgency==='BOX NOW'?'critical':'warning',title:'PIT WALL STRATEGY',message:pitPlan.reason+'. Recommended compound: '+pitPlan.targetCompound+'. Fuel target: '+pitPlan.fuelTarget+'%.',action:'BOX · '+pitPlan.targetCompound+' · '+pitPlan.fuelTarget+'%',priority:pitPlan.urgency==='BOX NOW'?97:20});
+    if(pitPlan.requiredStop&&(pitPlan.urgency==='BOX NOW'||wear>=70||rain>=.58||(rain<=.08&&compound==='INTER')||damage>=28||Number(vehicle.brakeWear)>=75||Number(vehicle.engineWear)>=70||Number(vehicle.engineTemp)>=124||fuel<=8||(pitPlan.fuelRange!==null&&pitPlan.fuelRange<2.5)))candidates.push({key:'pit-strategy',level:pitPlan.urgency==='BOX NOW'?'critical':'warning',title:'PIT WALL STRATEGY',message:pitPlan.reason+'. Recommended compound: '+pitPlan.targetCompound+'. Fuel target: '+pitPlan.fuelTarget+'%.',action:'BOX · '+pitPlan.targetCompound+' · '+pitPlan.fuelTarget+'%',priority:pitPlan.urgency==='BOX NOW'?97:20});
 
     if(now-lastSampleAt>=sampleMs){
       if(previousSample){
@@ -109,6 +110,16 @@ export function createRaceEngineer(options={}) {
     const fuelRange=fuelPerLap>0?fuel/fuelPerLap:Infinity;
     const wearPerLap=wearRatePerMinute*lapMinutes;
     const lapsToTyreLimit=wearPerLap>0?(88-wear)/wearPerLap:Infinity;
+
+    // Mechanical condition: engine heat/wear, brake pads and gearbox wear (Milestone 30).
+    const engT=Number(vehicle.engineTemp)||0,engW=Number(vehicle.engineWear)||0,brkW=Number(vehicle.brakeWear)||0,gbW=Number(vehicle.gearboxWear)||0;
+    if(engW>=88)candidates.push({key:'engine-critical',level:'critical',title:'ENGINE CRITICAL',message:`Engine wear is ${Math.round(engW)}%. Power is falling and failure is close. Short-shift, lift and coast, and box now.`,action:'BOX · NURSE THE ENGINE',priority:94});
+    else if(engT>=122)candidates.push({key:'engine-hot',level:'warning',title:'ENGINE OVERHEATING',message:`Engine is at ${Math.round(engT)}°C and losing power. Lift and coast to cool it; stay out of the car ahead's dirty air.`,action:'LIFT AND COAST',priority:78});
+    else if(engW>=70)candidates.push({key:'engine-wear',level:'warning',title:'ENGINE WEAR HIGH',message:`Engine wear is ${Math.round(engW)}%. Avoid the rev limiter and sustained overheating.`,action:'PROTECT THE ENGINE',priority:62});
+    if(brkW>=88)candidates.push({key:'brakes-critical',level:'critical',title:'BRAKES CRITICAL',message:`Brake pads are ${Math.round(brkW)}% worn. Braking power is fading — brake much earlier and box now.`,action:'BOX · BRAKES',priority:93});
+    else if(brkW>=70)candidates.push({key:'brakes-worn',level:'warning',title:'BRAKE WEAR HIGH',message:`Brake pads are ${Math.round(brkW)}% worn. Brake earlier and avoid repeated heavy stops.`,action:'BRAKE EARLIER',priority:66});
+    if(gbW>=88)candidates.push({key:'gearbox-critical',level:'critical',title:'GEARBOX CRITICAL',message:`Gearbox wear is ${Math.round(gbW)}%. Top speed is limited and it may fail. Short-shift and keep off the kerbs.`,action:'SHORT-SHIFT',priority:92});
+    else if(gbW>=70)candidates.push({key:'gearbox-wear',level:'warning',title:'GEARBOX WEAR HIGH',message:`Gearbox wear is ${Math.round(gbW)}%. Shifts are getting slower; avoid over-revving.`,action:'SHORT-SHIFT',priority:60});
 
     if(damage>=55)candidates.push({key:'damage-critical',level:'critical',title:'CAR DAMAGE CRITICAL',message:'Damage is severely affecting the car. Avoid wheel-to-wheel contact and box for repairs.',action:'BOX FOR REPAIRS',priority:100});
     else if(damage>=28)candidates.push({key:'damage-high',level:'warning',title:'CAR DAMAGE RISING',message:`Car damage is at ${Math.round(damage)}%. Performance is compromised; keep clear of traffic and plan repairs.`,action:'REPAIR AT NEXT STOP',priority:76});

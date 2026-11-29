@@ -7,7 +7,7 @@ import { createWeather } from './weather.js';
 import { createTrackEvolution } from './track-evolution.js';
 import { createRaceStartGate } from './race-start.js';
 import { createRaceControl, SEVERITY } from './race-control.js';
-import { createRaceLog, createPenaltyLedger, createTrackLimitMonitor, createSpeedingMonitor, detectOvertakes, classify, retirementHazard, pickRetirementReason } from './regulations.js';
+import { createRaceLog, createPenaltyLedger, createTrackLimitMonitor, createSpeedingMonitor, detectOvertakes, classify } from './regulations.js';
 const weatherSystem=createWeather();
 const trackEvolution=createTrackEvolution();
 const collisionDetector=createCollisionDetector();
@@ -47,6 +47,17 @@ export function createGame(canvas,callbacks={}) {
     }
     return {sessionType,lap:Math.max(1,Math.min(sessionLaps,Math.floor(raceDistance/LAP_DISTANCE)+1)),elapsedMs:elapsed,bestLapMs:bestLap,standings,penalties:penalties.summary(),retired:playerRetired,events:raceLog.entries()};
   }
+  const COMPONENT_TEXT={
+    engine:{warning:'ENGINE TEMPERATURE HIGH — LIFT AND COAST TO COOL IT',critical:'ENGINE CRITICAL — PIT NOW OR NURSE IT HOME',failed:'ENGINE FAILURE'},
+    gearbox:{warning:'GEARBOX WEAR — SHORT-SHIFT AND AVOID OVER-REVVING',critical:'GEARBOX CRITICAL — TOP SPEED LIMITED',failed:'GEARBOX FAILURE'},
+    brakes:{warning:'BRAKE WEAR HIGH — BRAKE EARLIER, ALLOW THEM TO COOL',critical:'BRAKES CRITICAL — STOPPING POWER FADING, PIT NOW',failed:'BRAKE FAILURE'},
+    suspension:{warning:'SUSPENSION DAMAGE — CAR UNSETTLED',critical:'SUSPENSION CRITICAL — AVOID KERBS AND CONTACT',failed:'SUSPENSION DAMAGE'}
+  };
+  function announceComponent(e){
+    const text=COMPONENT_TEXT[e.part]?.[e.stage];if(!text||e.stage==='failed')return;
+    if(regsOn)raceLog.add('mechanical','YOU — '+text,{part:e.part,stage:e.stage,clock:Math.round(raceClock*10)/10});
+    notify((e.stage==='critical'?'⚠ ':'')+text);
+  }
   function modeMessage(e){
     const m={yellow:'YELLOW FLAG — REDUCE SPEED, NO OVERTAKING',doubleYellow:'DOUBLE YELLOW — BE PREPARED TO STOP',vsc:'VIRTUAL SAFETY CAR — STAY UNDER THE DELTA, NO OVERTAKING',vscEnding:'VSC ENDING — GREEN FLAG AHEAD',safetyCar:'SAFETY CAR DEPLOYED — BUNCH UP, NO OVERTAKING',safetyCarIn:'SAFETY CAR IN THIS LAP — PREPARE TO RACE',red:'RED FLAG — RACE SUSPENDED, STOP THE CAR',restart:'RESTART — CARS RE-FORMED ON THE GRID',green:e.reason==='RESTART'||e.reason==='RACE RESTART'?'GREEN FLAG — RACING RESUMES':'TRACK CLEAR — GREEN FLAG'};
     return m[e.mode]||e.label;
@@ -64,6 +75,7 @@ export function createGame(canvas,callbacks={}) {
       else if(pen.type==='driveThrough')rcEvent('penalty',pen.name.toUpperCase()+' DRIVE-THROUGH — '+pen.reason,{id:pen.id,reason:pen.reason});
       else if(pen.type==='served')rcEvent('penalty',pen.name.toUpperCase()+' SERVES DRIVE-THROUGH',{id:pen.id});
     }
+    for(const m of opponents.drainMechanical())if(m.stage==='critical')raceLog.add('mechanical',m.name.toUpperCase()+' — '+m.label+' CRITICAL',{id:m.id,part:m.part,stage:m.stage,clock:Math.round(raceClock*10)/10});
     const stopped=opponents.drivers.filter(d=>d.retired&&!d.parked).length;
     if(stopped>=3&&rcSnap.mode!=='red'&&rcSnap.mode!=='restart'&&raceControl.mode!=='red'){raceControl.reportIncident({severity:SEVERITY.SEVERE,reason:'MULTIPLE CARS STOPPED ON TRACK'});}
     const blocker=opponents.blockingCar();
@@ -116,7 +128,7 @@ export function createGame(canvas,callbacks={}) {
   }
   function updateHud(){
     const standings=opponents.getStandings(raceDistance, state==='countdown'||state==='ready'),position=standings.findIndex(d=>d.isPlayer)+1;
-    callbacks.onUpdate?.({speed:physics.speed,rpm:physics.rpm,gear:physics.gear,lap,totalLaps:sessionLaps,sessionType,time:formatTime(elapsed),state,position,standings,offRoad:physics.offRoad,lastLap:formatTime(lastLap),bestLap:formatTime(bestLap),lastLapMs:lastLap,bestLapMs:bestLap,sector:sector===1?'S1':sector===2?'S2':'S3',sectorTime:formatTime(sectorElapsed),fuel:physics.fuel,tireWear:physics.tireWear,compound:physics.compound,damage:physics.damage,pitStops:physics.pitStops,pitPhase,formation,raceControl:regsOn?{...rcSnap,flash:flagFlash,lastMode:lastRcMode}:null,penalties:regsOn?penalties.summary():null,retired:playerRetired,weather:currentWeather,track:trackEvolution.getState(),throttle:input.has('accelerate')?1:0,skid:Math.min(1,Math.abs(physics.lateralVelocity)),telemetry:{...physics.getTelemetry(),...physics.getDynamics()}});
+    callbacks.onUpdate?.({speed:physics.speed,rpm:physics.rpm,gear:physics.gear,lap,totalLaps:sessionLaps,sessionType,time:formatTime(elapsed),state,position,standings,offRoad:physics.offRoad,lastLap:formatTime(lastLap),bestLap:formatTime(bestLap),lastLapMs:lastLap,bestLapMs:bestLap,sector:sector===1?'S1':sector===2?'S2':'S3',sectorTime:formatTime(sectorElapsed),fuel:physics.fuel,tireWear:physics.tireWear,compound:physics.compound,damage:physics.damage,pitStops:physics.pitStops,pitPhase,vehicle:physics.getVehicle(),formation,raceControl:regsOn?{...rcSnap,flash:flagFlash,lastMode:lastRcMode}:null,penalties:regsOn?penalties.summary():null,retired:playerRetired,weather:currentWeather,track:trackEvolution.getState(),throttle:input.has('accelerate')?1:0,skid:Math.min(1,Math.abs(physics.lateralVelocity)),telemetry:{...physics.getTelemetry(),...physics.getDynamics()}});
   }
   function start(playerGridPosition=10,options={}){
     if(state==='running'||state==='countdown')return;
@@ -218,7 +230,8 @@ export function createGame(canvas,callbacks={}) {
       physics.speed=0;physics.rpm=850;physics.update(0,new Set(),0,0);physics.speed=0;physics.rpm=850;pitTimer-=dt;
       if(pitTimer<=0){physics.applyPitService(pitPlan.compound,pitPlan.fuelTarget,pitPlan.repair);pitPhase='exit';pitTimer=1.25;callbacks.onPitService?.(false);notify('PIT SERVICE COMPLETE — RELEASED');}
     } else {
-      physics.update(dt,pitPhase==='entry'?new Set():input,curve,pitPhase==='entry'?0:steerAxis,{pitLimiter:pitPhase==='entry'||pitPhase==='exit',yellowFlag:currentWeather.yellowFlag,safetyCar:currentWeather.safetyCar,speedCap:regsOn?effectiveCap(dt):null,weatherGrip:currentWeather.grip,weatherWear:currentWeather.wear,trackGrip:trackEvolution.sample(progress,physics.playerX).grip,draft:slipstream()});
+      physics.update(dt,pitPhase==='entry'?new Set():input,curve,pitPhase==='entry'?0:steerAxis,{pitLimiter:pitPhase==='entry'||pitPhase==='exit',yellowFlag:currentWeather.yellowFlag,safetyCar:currentWeather.safetyCar,speedCap:regsOn?effectiveCap(dt):null,ambient:currentWeather.temperature,weatherGrip:currentWeather.grip,weatherWear:currentWeather.wear,trackGrip:trackEvolution.sample(progress,physics.playerX).grip,draft:slipstream()});
+      for(const e of physics.vehicle.drainEvents())announceComponent(e);
       const driftEvents=physics.consumeDriftEvents();if(driftEvents.banked)notify('DRIFT +'+driftEvents.banked+' PTS');if(driftEvents.spin)notify('SPIN — LIFT OFF AND COUNTER-STEER EARLIER');
       if(pitPhase==='entry'){pitTimer-=dt;if(pitTimer<=0&&pitPlan?.driveThrough){penalties.serveDriveThrough();pitPhase='exit';pitTimer=1.25;rcEvent('penalty','DRIVE-THROUGH SERVED',{});callbacks.onPenalty?.(penalties.summary());}else if(pitTimer<=0){pitPhase='service';pitTimer=4.2;physics.speed=0;callbacks.onPitService?.(true);notify('CAR IN PIT BOX — CREW AT WORK');}}
       else if(pitPhase==='exit'){pitTimer-=dt;if(pitTimer<=0){pitPhase=null;pitPlan=null;notify('PIT EXIT — BACK TO RACING');}}
@@ -239,7 +252,8 @@ export function createGame(canvas,callbacks={}) {
         renderer.triggerImpact?.();
         notify('CONTACT — MOMENTUM LOST');
         if(regsOn){
-          if(severity>.55)raceControl.reportIncident({severity:severity>.85?SEVERITY.SEVERE:severity>.7?SEVERITY.SERIOUS:SEVERITY.MINOR,carId:rival.id,reason:'CONTACT'});
+          // Only a genuine high-speed crash is a race-control matter; standing-start jostling and nudges are not.
+          if(raceClock>4&&closingSpeed>50)raceControl.reportIncident({severity:closingSpeed>140?SEVERITY.SEVERE:closingSpeed>90?SEVERITY.SERIOUS:SEVERITY.MINOR,carId:rival.id,reason:'CONTACT'});
           collisionCooldown=Math.max(0,collisionCooldown);
           if(collisionCooldown===0&&rival.distance>raceDistance&&closingSpeed>30){
             collisionCooldown=20;atFaultCollisions++;
@@ -270,8 +284,9 @@ export function createGame(canvas,callbacks={}) {
         }
       }
       if(rcSnap.mode!=='red'&&rcSnap.mode!=='restart'){
-        if(physics.damage>=100)retirePlayer('CAR TOO DAMAGED');
-        else if(Math.random()<retirementHazard({tireWear:physics.tireWear,damage:physics.damage,risk:.6})*dt*.5&&raceClock>40){const f=pickRetirementReason();raceControl.reportIncident({severity:Math.min(3,f.severity),carId:'player',reason:'YOU — '+f.reason});retirePlayer(f.reason);}
+        // Failures are progressive (warning -> critical -> failed) and driven by the car's actual condition.
+        const failure=physics.vehicle.failure||(physics.damage>=100?{part:'suspension',reason:'SUSPENSION DAMAGE',severity:2}:null);
+        if(failure){raceControl.reportIncident({severity:Math.min(3,failure.severity||2),carId:'player',reason:'YOU — '+failure.reason});retirePlayer(failure.reason);}
       }
     }
     const currentLapIndex=Math.floor(raceDistance/LAP_DISTANCE),lapProgress=(raceDistance%LAP_DISTANCE)/LAP_DISTANCE;

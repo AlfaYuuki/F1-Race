@@ -186,3 +186,15 @@ The final checks should still be run in a real browser and on a physical Android
 - AI penalties (track limits, jump starts, drive-throughs, unserved +20 s) are applied to the final classification together with the player's; DNFs rank last.
 - Race-control event history (flags, incidents, warnings, penalties, retirements, restarts, final decisions) is returned in the finish payload and via `getRaceLog()`.
 - `?e2e` query exposes `window.__game` for browser regression scripts only.
+
+## V1.30.0 — Milestone 30: Advanced Vehicle Simulation
+
+- Shared vehicle model (`js/vehicle.js`) used by the player's physics and every AI car:
+  - Suspension and weight transfer: braking loads the front axle, acceleration the rear, cornering rolls the body; the suspension setup changes how much the body moves.
+  - Engine temperature and wear: heat from load, cooling from airflow (less in dirty air); overheating or over-revving costs power and life.
+  - Brake pad wear: reduces braking force, with hot brakes wearing faster.
+  - Gearbox wear: from shifts and over-revving; slows shifts, then limits top speed.
+  - Aero damage: removes downforce and adds drag.
+- Failures are progressive (warning, critical, failed) with a driving effect at each stage; the final stage retires the car with a reason (engine, gearbox, brakes, suspension).
+- Pit stops replace brake pads, cool the engine and partly refresh the gearbox; AI pit for mechanical reasons too; the race engineer and pit strategy react to component condition.
+- Telemetry shows engine temperature, brake pads, gearbox wear and front weight load. Released with PWA shell cache v42.
