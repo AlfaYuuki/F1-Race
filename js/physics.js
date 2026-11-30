@@ -1,4 +1,4 @@
-import { createVehicle } from './vehicle.js';
+import { createVehicle, stepBrakeTemp, PIT_GEARBOX_RECOVERY } from './vehicle.js';
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 // Calibrated against the sampled Fuji layout: a full tank supports one 12.5-lap stint.
 const FUEL_BURN_BASE = 0.06;
@@ -92,8 +92,7 @@ export function createPhysics() {
       const brakeForce = braking ? 245 * stats.braking * brakeFade(this.brakeTemp) * lightness * fx.brake : 0;
       this.speed = clamp(this.speed + (throttle - drag - brakeForce) * dt, 0, maxSpeed);
       const airflow = clamp(this.speed / 330, 0, 1);
-      const brakeHeat = braking ? clamp(previousSpeed / 330, 0, 1) * 800 * fx.brakeHeatMult : 0;
-      this.brakeTemp = clamp(this.brakeTemp + (brakeHeat - (this.brakeTemp - AMBIENT_TEMP) * (.25 + airflow * .6)) * dt, AMBIENT_TEMP, 1100);
+      this.brakeTemp = stepBrakeTemp(this.brakeTemp, previousSpeed, this.speed, braking, dt, fx.brakeHeatMult);
       if (this.fuel > 0 && this.speed > 2) {
         this.fuel = Math.max(0, this.fuel - (FUEL_BURN_BASE + this.speed / 330 * FUEL_BURN_SPEED) * dt);
       }
@@ -145,7 +144,8 @@ export function createPhysics() {
       this.gear = this.speed < 8 ? 1 : Math.min(8, Math.max(1, Math.floor(this.speed / 42) + 1));
       const gearProgress = (this.speed - (this.gear - 1) * 42) / 42;
       this.rpm = Math.round(Math.max(850, Math.min(12000, 900 + gearProgress * 9300 + (accelerating ? 650 : 0))));
-      this.vehicleEffects = this.vehicle.step({
+      // A suspended race (red flag / restart) freezes mechanical wear and failure progression.
+      if (!options.mechanicalFrozen) this.vehicleEffects = this.vehicle.step({
         dt, speed: this.speed, throttle: accelerating, braking, rpm: this.rpm, gear: this.gear,
         longG: longitudinalG, lateralG, steer, offRoad: this.offRoad, draft,
         damage: this.damage, suspension: this.carConfig.setup?.suspension ?? 50, brakeTemp: this.brakeTemp,
@@ -218,7 +218,7 @@ export function createPhysics() {
       this.tireWear = 0;
       this.tyreTemp = START_TYRE_TEMP + 8; // fresh tyres leave the box pre-warmed
       this.brakeTemp = Math.min(this.brakeTemp, 260); // brakes cool during the stop
-      this.vehicle.service({ brakes: true, cool: true, gearbox: repair ? .25 : 0 });
+      this.vehicle.service({ brakes: true, cool: true, gearbox: repair ? PIT_GEARBOX_RECOVERY : 0 });
       this.vehicleEffects = null;
       this.fuel = clamp(Number(fuelTarget) || this.fuel, this.fuel, 100);
       if (repair) this.damage = 0;

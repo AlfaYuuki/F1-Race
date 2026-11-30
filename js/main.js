@@ -297,7 +297,7 @@ function animateHud({ playerPosition, displayGear, lastLap, lastLapMs, bestLapMs
   setFlag('#fuel-value', 'is-warning', fuel < 15);
   setFlag('#tyre-value', 'is-warning', tireWear > 75);
   setFlag('#damage-value', 'is-warning', damage > 45);
-  setFlag('#pit-button', 'is-suggested', (tireWear > 70 || fuel < 20 || damage > 50 || (vehicle && (vehicle.brakeWear > 75 || vehicle.engineWear > 70 || vehicle.engineTemp > 124))));
+  setFlag('#pit-button', 'is-suggested', (tireWear > 70 || fuel < 20 || damage > 50 || (vehicle && (vehicle.brakeWear > 75 || vehicle.engineWear > 70 || vehicle.engineTemp > 124 || vehicle.gearboxWear >= 80))));
 }
 
 const game = createGame(canvas, {

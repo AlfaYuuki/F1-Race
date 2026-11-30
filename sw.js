@@ -1,4 +1,4 @@
-const CACHE_NAME = 'the-f1-race-shell-v42';
+const CACHE_NAME = 'the-f1-race-shell-v43';
 const APP_SHELL = [
   './', './index.html', './manifest.webmanifest',
   './assets/favicon.png', './assets/icon.png',

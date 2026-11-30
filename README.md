@@ -198,3 +198,22 @@ The final checks should still be run in a real browser and on a physical Android
 - Failures are progressive (warning, critical, failed) with a driving effect at each stage; the final stage retires the car with a reason (engine, gearbox, brakes, suspension).
 - Pit stops replace brake pads, cool the engine and partly refresh the gearbox; AI pit for mechanical reasons too; the race engineer and pit strategy react to component condition.
 - Telemetry shows engine temperature, brake pads, gearbox wear and front weight load. Released with PWA shell cache v42.
+
+## V1.30.5 — Milestone 30.5: Vehicle Simulation Validation & Balancing
+
+Validation, balancing and hardening of the V1.30.0 mechanical model. No new features, no tyre-model changes.
+
+**Bugs found and fixed**
+- AI brake pads wore ~5x faster than the player's (wrong braking inference, intensity x3, hard-coded hot-brake flag), which wiped out the field on long races. The AI now uses the same brake thermal model (`stepBrakeTemp`) and wear rate as the player.
+- AI gearbox top-speed restriction was applied in the player's 330 km/h scale; it now applies the same relative loss (`speedLimitRatio`).
+- AI refuelled every car at once on long races (fuel range estimate); stops now happen only when the tank cannot finish the race.
+- A random `Math.random()` roll decided whether a brake failure caused a red flag; it is now deterministic (speed at failure >= 200 km/h).
+- Red flag / restart now freeze the player's mechanical wear and failure progression (the AI already froze); failures retire the car wherever it is (grid, pit lane, track) but never while suspended.
+- Engine temperature integration is exact (frame-rate independent) and bounded (ambient..170 °C); every vehicle input is sanitised (NaN/Infinity/garbage cannot create invalid conditions).
+- Pit service re-arms warnings for components that recovered, so a relapse is announced again; gearbox recovery happens only on a mechanical stop or repair.
+
+**Balancing**: pad wear 0.42 %/s at top speed, weak-car cooling fault 27 °C, fragile gearbox x3.5, mechanical pit triggers (brakes >= 78 %, engine >= 124 °C or >= 70 % wear, gearbox >= 80 %).
+
+**AI reliability (20 repeatable seeds per distance, ambient 18-36 °C, wear scale 0.9-1.15)**: 10 laps - 1/20 races had failures (2 engine failures in that one hot race); 20 laps - 9/20 races, 13 failures; 30 laps - 9/20 races, 15 failures. Every failure was an engine failure on one of the two marginal-cooling cars; sound cars finished. Failures remain possible but are not frequent.
+
+**Known limitations**: AI braking is inferred from its target-speed model rather than driver input; weak-car profiles are deterministic per driver; suspension condition is driven by body damage only; the 3-stop AI pit cap still applies.

@@ -28,10 +28,10 @@ for (const file of modules) {
     if (match[1].startsWith('.')) await access(resolve(dirname(path), match[1]));
   }
 }
-if (!html.includes('V1.30.0') || !html.includes('major version 1, milestone 30, sub-milestone 0')) throw new Error('In-game semantic version label is missing or invalid.');
+if (!html.includes('V1.30.5') || !html.includes('major version 1, milestone 30, sub-milestone 5')) throw new Error('In-game semantic version label is missing or invalid.');
 const serviceWorker = await readFile(resolve(root, 'sw.js'), 'utf8');
 const pwa = await readFile(resolve(root, 'js/pwa.js'), 'utf8');
-if (!serviceWorker.includes("const CACHE_NAME = 'the-f1-race-shell-v42'")) {
+if (!serviceWorker.includes("const CACHE_NAME = 'the-f1-race-shell-v43'")) {
   throw new Error('Service worker cache version is missing or invalid.');
 }
 if (!serviceWorker.includes("'./js/race-start.js'")) { throw new Error('The race start gate module is missing from the PWA app shell.'); }
@@ -81,4 +81,7 @@ const vehicleSource = await readFile(resolve(root, 'js/vehicle.js'), 'utf8');
 for (const feature of ['engineTemp', 'brakeWear', 'gearboxWear', 'pitch', 'roll', 'downforceMult', 'STAGE', 'FAILURE']) if (!vehicleSource.includes(feature)) throw new Error(`Vehicle-simulation feature is missing: ${feature}`);
 const vehicleTests = await readFile(resolve(root, 'tests/vehicle.test.js'), 'utf8');
 for (const feature of ['weight transfer', 'brake pads', 'gearbox', 'progressive', 'AI obey']) if (!vehicleTests.includes(feature)) throw new Error(`Vehicle regression test is missing: ${feature}`);
+const reliabilityTests = await readFile(resolve(root, 'tests/reliability.test.js'), 'utf8');
+for (const feature of ['long-distance reliability', 'progressive failures', 'engine:', 'brakes:', 'gearbox:', 'weight transfer', 'aero:', 'fairness', 'pit servicing', 'red flag', 'simultaneous failures', 'retirement classification', 'frame rates', 'numerical stability']) if (!reliabilityTests.includes(feature)) throw new Error(`Milestone 30.5 regression test is missing: ${feature}`);
+if (/Math\.random/.test(vehicleSource)) throw new Error('The vehicle model must be deterministic: no random failure rolls.');
 console.log(`Validated ${ids.length} unique HTML IDs, ${modules.length} JavaScript modules, AI feature gates and all relative imports.`);

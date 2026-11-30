@@ -66,7 +66,8 @@ export function createGame(canvas,callbacks={}) {
     // Incidents from retirements and the stopped-car blocker.
     for(const r of opponents.drainRetirements()){
       rcEvent('retirement',r.name.toUpperCase()+' RETIRES — '+r.reason,{id:r.id,reason:r.reason});
-      const severe=r.severity>=3&&Math.random()<.2;
+      // Deterministic: a brake failure at racing speed (>=200 km/h) is a heavy accident; slower it is a stopped car, not a red-flag crash.
+      const severe=r.severity>=3&&(Number(r.speed)||0)>=200;
       raceControl.reportIncident({severity:severe?SEVERITY.SEVERE:r.severity>=3?SEVERITY.SERIOUS:r.severity===2?SEVERITY.MAJOR:SEVERITY.MINOR,carId:r.id,reason:r.reason,distance:r.distance});
     }
     // AI penalties (track limits, jump starts, drive-throughs) feed the same history.
@@ -230,7 +231,7 @@ export function createGame(canvas,callbacks={}) {
       physics.speed=0;physics.rpm=850;physics.update(0,new Set(),0,0);physics.speed=0;physics.rpm=850;pitTimer-=dt;
       if(pitTimer<=0){physics.applyPitService(pitPlan.compound,pitPlan.fuelTarget,pitPlan.repair);pitPhase='exit';pitTimer=1.25;callbacks.onPitService?.(false);notify('PIT SERVICE COMPLETE — RELEASED');}
     } else {
-      physics.update(dt,pitPhase==='entry'?new Set():input,curve,pitPhase==='entry'?0:steerAxis,{pitLimiter:pitPhase==='entry'||pitPhase==='exit',yellowFlag:currentWeather.yellowFlag,safetyCar:currentWeather.safetyCar,speedCap:regsOn?effectiveCap(dt):null,ambient:currentWeather.temperature,weatherGrip:currentWeather.grip,weatherWear:currentWeather.wear,trackGrip:trackEvolution.sample(progress,physics.playerX).grip,draft:slipstream()});
+      physics.update(dt,pitPhase==='entry'?new Set():input,curve,pitPhase==='entry'?0:steerAxis,{pitLimiter:pitPhase==='entry'||pitPhase==='exit',yellowFlag:currentWeather.yellowFlag,safetyCar:currentWeather.safetyCar,speedCap:regsOn?effectiveCap(dt):null,ambient:currentWeather.temperature,weatherGrip:currentWeather.grip,weatherWear:currentWeather.wear,trackGrip:trackEvolution.sample(progress,physics.playerX).grip,draft:slipstream(),mechanicalFrozen:regsOn&&(rcSnap.mode==='red'||rcSnap.mode==='restart')});
       for(const e of physics.vehicle.drainEvents())announceComponent(e);
       const driftEvents=physics.consumeDriftEvents();if(driftEvents.banked)notify('DRIFT +'+driftEvents.banked+' PTS');if(driftEvents.spin)notify('SPIN — LIFT OFF AND COUNTER-STEER EARLIER');
       if(pitPhase==='entry'){pitTimer-=dt;if(pitTimer<=0&&pitPlan?.driveThrough){penalties.serveDriveThrough();pitPhase='exit';pitTimer=1.25;rcEvent('penalty','DRIVE-THROUGH SERVED',{});callbacks.onPenalty?.(penalties.summary());}else if(pitTimer<=0){pitPhase='service';pitTimer=4.2;physics.speed=0;callbacks.onPitService?.(true);notify('CAR IN PIT BOX — CREW AT WORK');}}
@@ -283,11 +284,12 @@ export function createGame(canvas,callbacks={}) {
           else penalise(5,'OVERTAKING UNDER '+rcSnap.label);
         }
       }
-      if(rcSnap.mode!=='red'&&rcSnap.mode!=='restart'){
-        // Failures are progressive (warning -> critical -> failed) and driven by the car's actual condition.
-        const failure=physics.vehicle.failure||(physics.damage>=100?{part:'suspension',reason:'SUSPENSION DAMAGE',severity:2}:null);
-        if(failure){raceControl.reportIncident({severity:Math.min(3,failure.severity||2),carId:'player',reason:'YOU — '+failure.reason});retirePlayer(failure.reason);}
-      }
+    }
+    // A mechanical failure retires the car wherever it is (on the grid, in the pit lane or racing) — never while the race is suspended.
+    if(rcSnap.mode!=='red'&&rcSnap.mode!=='restart'){
+      // Failures are progressive (warning -> critical -> failed) and driven by the car's actual condition.
+      const failure=physics.vehicle.failure||(physics.damage>=100?{part:'suspension',reason:'SUSPENSION DAMAGE',severity:2}:null);
+      if(failure){raceControl.reportIncident({severity:Math.min(3,failure.severity||2),carId:'player',reason:'YOU — '+failure.reason});retirePlayer(failure.reason);}
     }
     const currentLapIndex=Math.floor(raceDistance/LAP_DISTANCE),lapProgress=(raceDistance%LAP_DISTANCE)/LAP_DISTANCE;
     const currentSector=lapProgress<1/3?1:lapProgress<2/3?2:3;

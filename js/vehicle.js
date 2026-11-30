@@ -7,9 +7,15 @@
 //   * aero damage that removes downforce and adds drag
 //   * progressive mechanical failures: warning -> critical -> failed, each with a driving effect
 const clamp = (n, min, max) => Math.max(min, Math.min(max, n));
+const num = (n, fallback = 0) => { const x = Number(n); return Number.isFinite(x) ? x : fallback; };
+// Engine temperature is physically bounded: it cannot fall below ambient or run away past this ceiling.
+const ENGINE_TEMP_MAX = 170;
 
 export const STAGE = Object.freeze({ OK: 'ok', WARNING: 'warning', CRITICAL: 'critical', FAILED: 'failed' });
 export const THRESHOLD = Object.freeze({ warning: 70, critical: 88, failed: 100 });
+// Pad wear (% per second of braking from top speed). Calibrated so a normal lap costs ~2% and a 30-lap race needs one stop.
+const BRAKE_WEAR_RATE = .42;
+export const PIT_GEARBOX_RECOVERY = .25;
 export const ENGINE = Object.freeze({ ambient: 25, hot: 118, over: 132, overRev: 11600 });
 // Failure severity matches RETIREMENT_REASONS in regulations.js (2 = stops on track, 3 = crash risk).
 export const FAILURE = Object.freeze({
@@ -19,6 +25,20 @@ export const FAILURE = Object.freeze({
   suspension: { reason: 'SUSPENSION DAMAGE', severity: 2, label: 'SUSPENSION' }
 });
 
+// Shared brake thermal model (player and AI): heated by braking from speed, cooled by airflow.
+export const BRAKE_THERMAL = Object.freeze({ ambient: 30, max: 1100, heat: 800 });
+export function stepBrakeTemp(temp, previousSpeed, speed, braking, dt, heatMult = 1) {
+  const t = Number.isFinite(Number(temp)) ? Number(temp) : BRAKE_THERMAL.ambient;
+  const step = clamp(Number(dt) || 0, 0, .1);
+  const heat = braking ? clamp((Number(previousSpeed) || 0) / 330, 0, 1) * BRAKE_THERMAL.heat * (Number(heatMult) || 1) : 0;
+  const airflow = clamp((Number(speed) || 0) / 330, 0, 1);
+  return clamp(t + (heat - (t - BRAKE_THERMAL.ambient) * (.25 + airflow * .6)) * step, BRAKE_THERMAL.ambient, BRAKE_THERMAL.max);
+}
+// A gearbox speed cap is expressed against the player's 330 km/h physics limit. The AI cruises well below that, so it applies the
+// same *relative* loss (the player's cap of 255 km/h costs ~17% of top speed in testing; ratio 255 -> .835).
+export function speedLimitRatio(topSpeedCap) {
+  return topSpeedCap == null ? 1 : clamp(num(topSpeedCap, 330) / 330 * 1.08, .2, 1);
+}
 export function stageFor(condition) {
   const c = Number(condition) || 0;
   return c >= THRESHOLD.failed ? STAGE.FAILED : c >= THRESHOLD.critical ? STAGE.CRITICAL : c >= THRESHOLD.warning ? STAGE.WARNING : STAGE.OK;
@@ -44,7 +64,8 @@ export function createVehicle({ durability = 1, wearScale = 1, coolingFault = 0,
   const conditions = extra => ({ engine: s.engineWear, gearbox: s.gearboxWear, brakes: s.brakeWear, suspension: Number(extra) || 0 });
 
   // Effects the physics engine / AI apply this frame (derived from the *current* condition).
-  function effects(damage = 0, aeroSetup = 50) {
+  function effects(damage = 0) {
+    damage = clamp(num(damage), 0, 100);
     const hotPenalty = clamp((s.engineTemp - ENGINE.hot) / 40, 0, 1) * .5;
     const enginePower = (1 - hotPenalty) * (1 - clamp(s.engineWear / 100, 0, 1) * .38) * (s.failure?.part === 'engine' && s.failure.stage === STAGE.FAILED ? 0 : 1);
     // Right after a shift the drive is interrupted; worn gearboxes take longer.
@@ -81,18 +102,19 @@ export function createVehicle({ durability = 1, wearScale = 1, coolingFault = 0,
    *                      suspension (setup 0-100), brakeTemp, ambient, scale }
    */
   function step(i) {
-    const dt = clamp(Number(i.dt) || 0, 0, .1);
+    const dt = clamp(num(i.dt), 0, .1);
     if (!dt) return effects(i.damage);
-    const scale = Math.max(0, Number(i.scale ?? wearScale) || 0) / Math.max(.5, durability);
-    const speed = Math.max(0, Number(i.speed) || 0);
+    const scale = Math.max(0, num(i.scale ?? wearScale, wearScale)) / Math.max(.5, durability);
+    const speed = Math.max(0, num(i.speed));
     const airflow = clamp(speed / 330, 0, 1);
-    const rpm = Number(i.rpm) || 850;
-    const ambient = Number(i.ambient) || ENGINE.ambient;
+    const rpm = clamp(num(i.rpm, 850), 0, 20000);
+    const ambient = clamp(num(i.ambient, ENGINE.ambient) || ENGINE.ambient, -10, 55);
 
     // --- engine temperature: heated by load, cooled by airflow (less in dirty air) ---
     const load = i.throttle ? clamp(rpm / 12000, 0, 1) : .07;
-    const target = ambient + coolingFault + 62 + load * 58 - airflow * 34 + clamp(Number(i.draft) || 0, 0, 1) * 10;
-    s.engineTemp += (target - s.engineTemp) / 12 * dt;
+    const target = ambient + coolingFault + 62 + load * 58 - airflow * 34 + clamp(num(i.draft), 0, 1) * 10;
+    // Exact first-order response, so the result does not depend on the frame rate.
+    s.engineTemp = clamp(s.engineTemp + (target - s.engineTemp) * (1 - Math.exp(-dt / 12)), ambient, ENGINE_TEMP_MAX);
     if (s.engineTemp > ENGINE.hot) s.engineWear += (s.engineTemp - ENGINE.hot) * .05 * dt * scale;
     if (rpm > ENGINE.overRev && i.throttle) s.engineWear += .2 * dt * scale;
     if (s.engineTemp >= ENGINE.over) s.engineWear += .35 * dt * scale;
@@ -100,7 +122,7 @@ export function createVehicle({ durability = 1, wearScale = 1, coolingFault = 0,
 
     // --- gearbox: every shift costs wear, more when over-revving; time since last shift drives the dip ---
     s.shiftClock += dt;
-    const gear = Number(i.gear) || 1;
+    const gear = clamp(Math.round(num(i.gear, 1)), 1, 8);
     // A minimum interval between shifts stops a car hovering on a gear boundary from chattering (and wearing the box).
     if (gear !== s.gear && s.shiftClock > .6) {
       s.shifts += 1; s.shiftClock = 0;
@@ -112,16 +134,16 @@ export function createVehicle({ durability = 1, wearScale = 1, coolingFault = 0,
 
     // --- brake pads: wear with every braking second, faster from high speed and when already overheated ---
     if (i.braking) {
-      const hot = (Number(i.brakeTemp) || 0) > 700 ? 2.2 : 1;
-      s.brakeWear += .26 * (speed / 330) * hot * dt * scale * (Number(i.brakeIntensity) || 1);
+      const hot = num(i.brakeTemp) > 700 ? 2.2 : 1;
+      s.brakeWear += BRAKE_WEAR_RATE * (speed / 330) * hot * dt * scale * clamp(num(i.brakeIntensity, 1), 0, 5);
     }
 
     // --- suspension / weight transfer: spring-damper on pitch (braking nose-dive, squat under power) and roll ---
-    const susp = clamp(Number(i.suspension ?? 50), 0, 100);
+    const susp = clamp(num(i.suspension, 50), 0, 100);
     const amplitude = 1.2 - susp / 100 * .6;         // stiff = less body movement
     const response = 1 - Math.exp(-dt * (6 + susp / 100 * 8));
-    const pitchTarget = clamp((Number(i.longG) || 0) / 1.5, -1, 1) * amplitude;
-    const rollTarget = clamp((Number(i.lateralG) || 0) / 3, -1, 1) * amplitude;
+    const pitchTarget = clamp(num(i.longG) / 1.5, -1, 1) * amplitude;
+    const rollTarget = clamp(num(i.lateralG) / 3, -1, 1) * amplitude;
     s.pitch += (pitchTarget - s.pitch) * response;
     s.roll += (rollTarget - s.roll) * response;
 
@@ -143,11 +165,14 @@ export function createVehicle({ durability = 1, wearScale = 1, coolingFault = 0,
     if (brakes) s.brakeWear = Math.min(s.brakeWear, 4);
     if (cool) s.engineTemp = Math.min(s.engineTemp, 88);
     if (gearbox) s.gearboxWear = Math.max(0, s.gearboxWear * (1 - clamp(gearbox, 0, 1)));
+    // Re-arm warnings for any component that dropped back below a stage, so a later relapse is announced again.
+    const now = { brakes: stageFor(s.brakeWear), gearbox: stageFor(s.gearboxWear) };
+    const rank = { warning: 1, critical: 2, failed: 3 }, have = { ok: 0, warning: 1, critical: 2, failed: 3 };
     for (const key of Object.keys(s.announced)) {
-      const [part] = key.split(':');
-      if (part === 'brakes' && brakes) delete s.announced[key];
+      const [part, stage] = key.split(':');
+      if (now[part] && rank[stage] > have[now[part]] && stage !== STAGE.FAILED) delete s.announced[key];
     }
-    if (s.failure?.part === 'brakes' && s.failure.stage !== STAGE.FAILED) s.failure = null;
+    
   }
   function drainEvents() { const out = s.events; s.events = []; return out; }
   function condition(damage = 0) {
