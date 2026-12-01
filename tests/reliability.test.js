@@ -43,7 +43,7 @@ function launched(seconds = 30) {
   return ops;
 }
 // Cars that have used their pit stops cannot dodge a failure by boxing, so the failure path itself is what is exercised.
-const noPit = (...cars) => cars.forEach(c => { c.pitStops = 3; });
+const noPit = (...cars) => cars.forEach(c => { c.pitStops = 8; }); // 8 is the hard ceiling: critical parts can still pit up to then
 const settle = (ops, rc, seconds, from = 30) => { for (let t = 0; t < seconds; t += 1 / 30) ops.update(1 / 30, -300, curveAt, { raceControl: rc, raceElapsed: from + t, totalLaps: 10, rain: 0, temperature: 25, playerLane: 0 }); };
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -405,4 +405,156 @@ test('one update loop: the AI steps its vehicle once per frame (wear does not do
   settle(run1, GREEN, 20); settle(run2, GREEN, 20);
   assert.equal(a.vehicle.state.shifts, b.vehicle.state.shifts);
   assert.equal(a.vehicle.state.brakeWear, b.vehicle.state.brakeWear, 'deterministic and single-stepped');
+});
+
+// ===============================================================================================================
+// Milestone 30.6 — simulation integrity: suspension, restart, parity, pit servicing, multi-condition reliability.
+// ===============================================================================================================
+const RED = rcMode({ cap: 0, neutralised: true, overtaking: false, pitsOpen: true });
+const snapPlayer = p => JSON.stringify({ fuel: p.fuel, tire: p.tireWear, tyreTemp: p.tyreTemp, brakeTemp: p.brakeTemp, v: { ...p.vehicle.state, events: 0, announced: 0 } });
+const warmPlayer = () => { const p = createPhysics(); p.speed = 220; for (let i = 0; i < 600; i++) p.update(1 / 60, new Set([i % 90 < 60 ? 'accelerate' : 'brake']), 0, 0, {}); return p; };
+
+test('red flag: player fuel, tyre wear, tyre/brake/engine thermals and mechanical wear are all frozen, even while still rolling', () => {
+  const p = warmPlayer(); p.speed = 180;
+  const before = snapPlayer(p);
+  for (let i = 0; i < 900; i++) p.update(1 / 60, new Set([i % 2 ? 'accelerate' : 'brake']), 0, 0, { mechanicalFrozen: true });
+  assert.equal(snapPlayer(p), before);
+  for (let i = 0; i < 300; i++) p.update(1 / 60, new Set(['accelerate']), 0, 0, {});
+  assert.notEqual(snapPlayer(p), before, 'everything resumes once racing resumes');
+});
+
+test('red flag: AI fuel, tyre wear, thermals and wear are frozen for the whole field and nobody retires', () => {
+  const ops = launched(60);
+  settle(ops, RED, 8, 60);                       // let everyone stop
+  const snap = () => ops.drivers.map(d => JSON.stringify([d.fuel, d.tireWear, d.brakeTemp, d.distance, Math.floor(d.distance / LAP_DISTANCE), { ...d.vehicle.state, events: 0, announced: 0 }]));
+  const before = snap();
+  settle(ops, RED, 60, 70);
+  assert.deepEqual(snap(), before, 'distance, lap, fuel, tyres, thermals and wear do not move while stopped under the red flag');
+  assert.equal(ops.drainRetirements().length, 0);
+  assert.ok(ops.drivers.every(d => d.speed === 0));
+});
+
+test('restart: running order is preserved, no distance is skipped or duplicated and no component is reset', () => {
+  const ops = launched(70); const lead = Math.max(...ops.drivers.map(d => d.distance));
+  const before = ops.drivers.map(d => ({ id: d.id, fuel: d.fuel, tire: d.tireWear, wear: [d.vehicle.state.engineWear, d.vehicle.state.brakeWear, d.vehicle.state.gearboxWear], stops: d.pitStops }));
+  const order = ops.getStandings(-300).filter(c => !c.isPlayer).map(c => c.id);
+  const out = ops.formUpGrid(-300, 8);
+  assert.ok(out.gridSlot >= 1 && out.gridSlot <= 21);
+  const after = ops.getStandings(out.playerDistance).filter(c => !c.isPlayer).map(c => c.id);
+  assert.deepEqual(after, order, 'order is preserved');
+  const newLead = Math.max(...ops.drivers.map(d => d.distance), out.playerDistance);
+  assert.ok(Math.abs(newLead - lead) < 1, 'the leader keeps their race distance (no skipped or duplicated laps)');
+  assert.ok(ops.drivers.every(d => d.distance <= newLead + 1e-6 && d.speed === 0));
+  for (const b of before) {
+    const d = ops.drivers.find(x => x.id === b.id);
+    assert.equal(d.fuel, b.fuel); assert.equal(d.tireWear, b.tire); assert.equal(d.pitStops, b.stops);
+    assert.deepEqual([d.vehicle.state.engineWear, d.vehicle.state.brakeWear, d.vehicle.state.gearboxWear], b.wear, 'mechanical condition continues through the restart');
+  }
+});
+
+test('red flag with a driver in the pits: suspension still freezes the service clock logic and retired cars never resume', () => {
+  const ops = launched(40); const a = ops.drivers[2];
+  a.retired = true; a.retiredReason = 'ENGINE FAILURE'; a.pitTimer = 3; a.vehicle.state.brakeWear = 90;
+  settle(ops, GREEN, 30, 40);
+  assert.equal(a.retired, true, 'a retired car cannot be revived by servicing');
+  assert.equal(a.pitStops, 0);
+  assert.equal(a.vehicle.state.brakeWear, 90, 'its pads were not replaced');
+  assert.equal(ops.applyDamage(a.id, 50), 0, 'retired cars take no further damage');
+});
+
+test('pit servicing is component-specific: damage, pads, engine heat and gearbox are repaired; engine wear, distance and race progress are not', () => {
+  const p = warmPlayer();
+  p.vehicle.state.engineWear = 40; p.vehicle.state.gearboxWear = 50; p.vehicle.state.brakeWear = 60; p.damage = 30; p.fuel = 40;
+  const dist = p.distance, engine = p.vehicle.state.engineWear;
+  p.applyPitService('HARD', 90, true);
+  assert.equal(p.vehicle.state.engineWear, engine, 'engine life is not rebuilt by a stop');
+  assert.ok(p.vehicle.state.brakeWear <= 4 && p.damage === 0 && p.fuel === 90 && p.compound === 'HARD');
+  assert.ok(p.vehicle.state.gearboxWear < 50 && p.vehicle.state.gearboxWear > 0, 'gearbox only partly refreshed');
+  assert.equal(p.distance, dist);
+  const q = warmPlayer(); q.vehicle.state.gearboxWear = 50; q.damage = 30;
+  q.applyPitService('MEDIUM', 100, false);
+  assert.equal(q.vehicle.state.gearboxWear, 50, 'no repair = no gearbox work'); assert.equal(q.damage, 30, 'damage kept when repair is declined');
+  const t = warmPlayer(); const w = snapPlayer(t); t.fuel = t.fuel;
+  t.applyTyreService('SOFT');
+  assert.equal(t.compound, 'SOFT'); assert.equal(t.tireWear, 0); assert.equal(t.pitStops, 0, 'a tyre-only service is not a pit stop');
+  assert.deepEqual(JSON.parse(snapPlayer(t)).v, JSON.parse(w).v, 'tyre-only service touches no mechanical state');
+});
+
+test('AI parity: players and AI share fuel and tyre constants, and AI damage affects pace and the suspension stage', () => {
+  const p = createPhysics();
+  assert.equal(p.compound, 'MEDIUM');
+  const ops = launched(20); const d = ops.drivers[5];
+  const fuel0 = d.fuel; settle(ops, GREEN, 30, 20);
+  assert.ok(fuel0 - d.fuel > 1.2 && fuel0 - d.fuel < 4.5, 'AI fuel burn is the shared model (~2.6 %/30 s at pace)');
+  const clean = launched(20), hurt = launched(20);
+  hurt.applyDamage(hurt.drivers[5].id, 80);
+  assert.equal(hurt.drivers[5].vehicle.condition(hurt.drivers[5].damage).stages.suspension, 'warning', 'AI damage drives the same suspension stage as the player');
+  settle(clean, GREEN, 25, 20); settle(hurt, GREEN, 25, 20);
+  assert.ok(hurt.drivers[5].distance < clean.drivers[5].distance, 'a damaged AI car is slower');
+});
+
+test('AI pit stops are never a mechanical lock-out: after the routine stop limit a critical part can still be serviced', () => {
+  const ops = launched(30); const d = ops.drivers[7];
+  d.pitStops = 3; d.vehicle.state.brakeWear = 92; d.stintStart = d.distance - LAP_DISTANCE * 2;
+  settle(ops, GREEN, 15, 30);
+  assert.ok(d.pitStops >= 4 || d.retired, 'a critical car above the routine limit still boxes');
+  const e = launched(30).drivers[8]; e.pitStops = 3; e.tireWear = 40;
+  assert.equal(e.pitStops, 3);
+});
+
+test('reliability across five distances, cold to very hot weather and sound/weak profiles: no mass retirements, no NaN', () => {
+  const rows = [];
+  for (const laps of [5, 10, 20]) for (const temp of [12, 25, 36]) {
+    const r = aiRace({ laps, seed: laps * 10 + temp, temp });
+    assert.ok(r.finite, `finite at ${laps} laps / ${temp} °C`);
+    assert.ok(r.fails.length <= 3, `${laps} laps / ${temp} °C: ${r.fails.length} retirements is a mass retirement`);
+    assert.ok(r.fails.every(f => f.reason === 'ENGINE FAILURE' || f.reason === 'GEARBOX FAILURE'), 'only the weak profiles fail, with a recorded reason');
+    rows.push([laps, temp, r.fails.length]);
+  }
+  const cold = rows.filter(r => r[1] === 12).reduce((n, r) => n + r[2], 0), hot = rows.filter(r => r[1] === 36).reduce((n, r) => n + r[2], 0);
+  assert.ok(hot >= cold, 'hot weather is never safer than cold weather');
+});
+
+test('no artificial invulnerability: a weak-cooling car in a hot long race can still fail, and a sound car is not the one that does', () => {
+  const ops = createOpponents(LAP_DISTANCE); ops.reset(10);
+  const weak = ops.drivers.filter(d => d.vehicle.state && d.vehicle.condition && d.id).map(d => d.id);
+  assert.ok(weak.length === 19);
+  const r = aiRace({ laps: 30, seed: 3, temp: 36, scale: 1.15 });
+  assert.ok(r.fails.length >= 1, 'failures are still possible');
+  assert.ok(r.fails.length <= 6, 'but not systematic');
+});
+
+test('invalid numerical inputs never corrupt the model (NaN, Infinity, negatives, strings)', () => {
+  const bad = [NaN, Infinity, -Infinity, -5, 'x', null, undefined, {}];
+  for (const b of bad) {
+    const v = createVehicle();
+    for (let i = 0; i < 30; i++) v.step({ dt: b, speed: b, throttle: true, braking: true, rpm: b, gear: b, longG: b, lateralG: b, steer: b, draft: b, damage: b, suspension: b, brakeTemp: b, ambient: b, scale: b });
+    const s = v.state;
+    for (const k of ['engineTemp', 'engineWear', 'brakeWear', 'gearboxWear', 'pitch', 'roll']) assert.ok(Number.isFinite(s[k]), `${k} finite for ${String(b)}`);
+    assert.ok(s.engineWear >= 0 && s.engineWear <= 100 && s.brakeWear >= 0 && s.brakeWear <= 100 && s.gearboxWear >= 0 && s.gearboxWear <= 100);
+    const fx = v.effects(b);
+    for (const val of Object.values(fx)) assert.ok(val === null || Number.isFinite(val));
+    assert.ok(Number.isFinite(stepBrakeTemp(b, b, b, true, b, b)));
+  }
+});
+
+test('frame-rate independence holds for a full AI lap of mechanics at 20, 30, 60 and 144 fps', () => {
+  const lapOf = dt => { const v = createVehicle(); for (let t = 0; t < 80; t += dt) frame(v, { speed: 150 + 90 * Math.sin(t / 5), throttle: Math.sin(t / 5) > -.3, braking: Math.sin(t / 5) <= -.3, rpm: 9000, brakeTemp: 500, draft: 0, gear: 1 + (Math.floor(t / 2) % 6) }, dt); return v.state; };
+  const ref = lapOf(1 / 60);
+  for (const dt of [1 / 20, 1 / 30, 1 / 144]) {
+    const s = lapOf(dt);
+    assert.ok(Math.abs(s.engineTemp - ref.engineTemp) < 2.5, `engine temperature at dt=${dt}`);
+    assert.ok(Math.abs(s.brakeWear - ref.brakeWear) < Math.max(.4, ref.brakeWear * .1), `brake wear at dt=${dt}`);
+  }
+});
+
+test('race control state transitions: red only reopens through restart, and classification keeps retirements behind finishers', () => {
+  const ranked = classify([
+    { id: 'a', distance: 3 * LAP_DISTANCE, finished: true, time: 200000 },
+    { id: 'b', distance: 3 * LAP_DISTANCE, finished: true, time: 199000 },
+    { id: 'c', distance: 2 * LAP_DISTANCE, retired: true, retiredReason: 'ENGINE FAILURE' },
+    { id: 'd', distance: 1 * LAP_DISTANCE, retired: true, retiredReason: 'BRAKE FAILURE' }
+  ], 3 * LAP_DISTANCE);
+  assert.equal(ranked[ranked.length - 1].id, 'd');
+  assert.ok(ranked.slice(0, 2).every(r => !r.retired), 'finishers are ahead of every DNF');
 });

@@ -1,4 +1,4 @@
-import { createVehicle, gearForSpeed, rpmForSpeed, stepBrakeTemp, speedLimitRatio, PIT_GEARBOX_RECOVERY, FAILURE } from './vehicle.js';
+import { createVehicle, gearForSpeed, rpmForSpeed, stepBrakeTemp, speedLimitRatio, PIT_GEARBOX_RECOVERY, fuelBurnRate, COMPOUND_WEAR, FAILURE } from './vehicle.js';
 import { getDriverPersonality, calculatePersonalityPace, calculateTyreWearMultiplier, shouldAttemptOvertake, getDefensiveLaneOffset } from './ai-personalities.js';
 
 const DRIVER_DATA = [
@@ -25,6 +25,8 @@ const DRIVER_DATA = [
 const clamp=(n,min,max)=>Math.max(min,Math.min(max,n));
 // km/h of excess speed over target at which the AI is treated as braking (shared with the wear calibration tests).
 const BRAKE_ON_MARGIN=1.5;
+// Engine management thresholds (°C): above ON the AI lifts to cool the engine, below OFF it resumes full pace.
+const ENGINE_MANAGE_ON=124,ENGINE_MANAGE_OFF=116;
 const RELATIONSHIPS=Object.freeze({
   sato:['tanaka','mori'], tanaka:['sato','nakamura'], mori:['dubois','rossi'],
   kobayashi:['petrov','brown'], nakamura:['tanaka','garcia'], rossi:['mori','martin'],
@@ -52,7 +54,7 @@ export function createOpponents(lapDistance=4563) {
     overtakes:0,overtakeTargetId:null,fuel:100,tireWear:0,compound:'MEDIUM',
     pitTimer:0,pitStops:0,pressure:0,mistakes:0,relationshipMemory:Object.create(null),
     mistakeCooldown:0,defending:false,stintLaps:0,
-    vehicle:createVehicle(reliabilityProfile(data)),brakeTemp:180,fx:null,mechanical:[],
+    vehicle:createVehicle(reliabilityProfile(data)),brakeTemp:180,damage:0,stintStart:0,coolingMode:false,fx:null,mechanical:[],
     retired:false,retiredReason:null,parked:false,retireClock:0,fresh:false,
     penaltySeconds:0,timePenalty:0,trackLimitCount:0,driveThrough:null,gridDistance:0
   }));
@@ -87,7 +89,7 @@ export function createOpponents(lapDistance=4563) {
     const totalLaps=Math.max(0,Number(weather.totalLaps)||0);
     const currentLap=driver.distance/lapDistance;
     const remaining=totalLaps?Math.max(0,totalLaps-currentLap):0;
-    const fuelPerLap=6.3; // matches the AI's actual burn (~6% of a tank per lap)
+    const fuelPerLap=7.6; // ~ the shared burn model at the AI's average lap speed
     const fuelRange=driver.fuel/fuelPerLap;
     const wetMismatch=rain>=.58&&driver.compound!=='INTER';
     const dryMismatch=rain<=.08&&driver.compound==='INTER';
@@ -97,8 +99,15 @@ export function createOpponents(lapDistance=4563) {
     const weatherNeed=(wetMismatch||dryMismatch)&&driver.pitStops<3;
     const strategicWindow=remaining>3&&driver.stintLaps>=5&&driver.tireWear>=58&&driver.tireWear<78;
     const vs=driver.vehicle.state;
-    const mechNeed=vs.brakeWear>=78||vs.engineTemp>=124||vs.engineWear>=70||vs.gearboxWear>=80;
-    if(driver.pitStops>=3)return null;
+    // A stop can replace pads, cool the engine, partly rebuild the gearbox and repair damage. It cannot rebuild engine wear, so wear alone
+    // never triggers a stop (the car is managed instead, see engine management below). One lap must pass between mechanical stops.
+    const damage=driver.damage||0;
+    const critical=vs.brakeWear>=88||vs.engineTemp>=130||vs.gearboxWear>=88||damage>=88;
+    const sinceStop=(driver.distance-(driver.stintStart||0))/lapDistance;
+    const mechNeed=(vs.brakeWear>=78||vs.engineTemp>=124||vs.gearboxWear>=80||damage>=55)&&(driver.pitStops===0||sinceStop>=1||critical);
+    // Routine stops are limited to 3, but a dry tank or a critical component can always be fixed (no mechanical lock-out); 8 is the hard ceiling.
+    if(driver.pitStops>=8)return null;
+    if(driver.pitStops>=3&&!(critical||fuelRange<1.2))return null;
     if(!(fuelNeed||tyreNeed||weatherNeed||mechNeed||strategicWindow))return null;
     return {reason:fuelNeed?'fuel':tyreNeed?'tyres':weatherNeed?'weather':mechNeed?'mechanical':'strategy',
       compound:rain>=.58?'INTER':remaining<=5?'SOFT':driver.personality.tyreCare>.88?'HARD':'MEDIUM'};
@@ -125,6 +134,8 @@ export function createOpponents(lapDistance=4563) {
         driver.speed=Math.max(0,driver.speed-step*95);
         const before=driver.distance;
         driver.distance+=driver.speed/3.6*step;
+        // The roll to a stop can never complete a lap under a red flag.
+        if(Math.floor(driver.distance/lapDistance)>Math.floor(before/lapDistance))driver.distance=Math.floor(driver.distance/lapDistance)*lapDistance-.5;
         // Suspended race: running order is frozen, nobody can slip past the car in front while stopping.
         const front=drivers.filter(c=>c!==driver&&!c.retired&&c.distance>before).sort((a,b)=>a.distance-b.distance)[0];
         if(front)driver.distance=Math.min(driver.distance,Math.max(before,front.distance-3));
@@ -150,17 +161,17 @@ export function createOpponents(lapDistance=4563) {
         driver.speed=Math.max(0,driver.speed-step*85);
         if(driver.pitTimer===0) {
           driver.fuel=100;driver.tireWear=0;driver.pitStops++;
-          driver.vehicle.service({brakes:true,cool:true,gearbox:driver.pitReason==='mechanical'?PIT_GEARBOX_RECOVERY:0});driver.brakeTemp=Math.min(driver.brakeTemp,260);
-          driver.stintLaps=0;driver.compound=driver.pitCompound|| (weather.rain>=.58?'INTER':'MEDIUM');driver.pitCompound=null;
+          driver.vehicle.service({brakes:true,cool:true,gearbox:driver.pitReason==='mechanical'?PIT_GEARBOX_RECOVERY:0});if(driver.pitReason==='mechanical')driver.damage=0;driver.brakeTemp=Math.min(driver.brakeTemp,260);
+          driver.stintLaps=0;driver.stintStart=driver.distance;driver.compound=driver.pitCompound|| (weather.rain>=.58?'INTER':'MEDIUM');driver.pitCompound=null;
         }
         driver.distance+=driver.speed/3.6*step;
         continue;
       }
-      driver.fuel=clamp(driver.fuel-step*(.055+driver.speed/330*.045),0,100);
-      const wearBase=driver.compound==='SOFT'?.16:driver.compound==='HARD'?.075:.105;
+      driver.fuel=clamp(driver.fuel-step*fuelBurnRate(driver.speed),0,100);
+      const wearBase=COMPOUND_WEAR[driver.compound]??COMPOUND_WEAR.MEDIUM;
       driver.tireWear=clamp(driver.tireWear+step*wearBase*(Number(weather.wear)||1)*calculateTyreWearMultiplier(driver.personality),0,100);
-      const newStint=Math.floor(driver.distance/lapDistance);
-      if(newStint>driver.stintLaps)driver.stintLaps=newStint;
+      const newStint=Math.floor(Math.max(0,driver.distance-(driver.stintStart||0))/lapDistance);
+      driver.stintLaps=newStint;
       const pit=(rc&&!rc.pitsOpen)?null:pitDecision(driver,weather)||(rc&&rc.neutralised&&!driver.pitUnderSC&&driver.tireWear>=40&&driver.pitStops<2&&(weather.totalLaps*lapDistance-driver.distance)>lapDistance*3?(driver.pitUnderSC=true,{reason:'neutralised',compound:weather.rain>=.58?'INTER':driver.personality.tyreCare>.88?'HARD':'MEDIUM'}):null);
       if(pit) {
         driver.pitTimer=5.8+(1-driver.skill)*2.2;
@@ -215,6 +226,12 @@ export function createOpponents(lapDistance=4563) {
       let targetSpeed=clamp(driver.pace+rhythm+draftBonus-cornerPenalty-surfacePenalty-wetPenalty-wearPenalty-pressurePenalty,Math.min(125,safePace),safePace);
       // Same mechanical rules as the player: a hot or worn engine and a damaged gearbox slow the car down.
       targetSpeed*=1-(1-fx.enginePower)*.5;
+      // Engine management, the AI equivalent of the engineer's "lift and coast to cool it": a hot engine is nursed until it cools.
+      const vsNow=driver.vehicle.state;
+      if(!driver.coolingMode&&vsNow.engineTemp>=ENGINE_MANAGE_ON)driver.coolingMode=true;
+      else if(driver.coolingMode&&vsNow.engineTemp<=ENGINE_MANAGE_OFF)driver.coolingMode=false;
+      if(driver.coolingMode)targetSpeed*=.94;
+      targetSpeed*=1-clamp((driver.damage||0)/100,0,1)*.1; // body/suspension damage costs pace, as it costs the player grip
       if(fx.topSpeedCap!=null)targetSpeed=Math.min(targetSpeed,fx.topSpeedCap,targetSpeed*speedLimitRatio(fx.topSpeedCap));
 
       // Deterministic, infrequent pressure errors: no random frame-to-frame jitter.
@@ -256,10 +273,10 @@ export function createOpponents(lapDistance=4563) {
       {
         // The AI is "on the brakes" when it is carrying clearly more speed than its target (corner entry), exactly the
         // situation in which the player brakes. Pad heat uses the same thermal model as the player's car.
-        const braking=speedBefore>targetSpeed+BRAKE_ON_MARGIN&&speedBefore>60,throttle=!braking&&targetSpeed>=driver.speed-3;
+        const braking=speedBefore>targetSpeed+BRAKE_ON_MARGIN&&speedBefore>60,throttle=!braking&&!driver.coolingMode&&targetSpeed>=driver.speed-3;
         driver.brakeTemp=stepBrakeTemp(driver.brakeTemp,speedBefore,driver.speed,braking,step,driver.fx?.brakeHeatMult||1);
         driver.fx=driver.vehicle.step({dt:step,speed:driver.speed,throttle,braking,rpm:rpmForSpeed(driver.speed,throttle),gear:gearForSpeed(driver.speed),
-          longG:(driver.speed-speedBefore)/3.6/step/9.81,lateralG:curve*(driver.speed/330)*3,steer:curve,offRoad:false,draft:0,damage:0,
+          longG:(driver.speed-speedBefore)/3.6/step/9.81,lateralG:curve*(driver.speed/330)*3,steer:curve,offRoad:false,draft:0,damage:driver.damage||0,
           suspension:50,brakeTemp:driver.brakeTemp,ambient:Number(weather.temperature)>0?Math.min(40,Number(weather.temperature)):25,
           scale:(Number(weather.retirementScale)||1)*(.85+(driver.personality.risk||.5)*.5)});
         for(const event of driver.vehicle.drainEvents())if(event.stage!=='ok')mechanical.push({id:driver.id,name:driver.name,part:event.part,stage:event.stage,label:event.label,reason:event.reason});
@@ -291,7 +308,7 @@ export function createOpponents(lapDistance=4563) {
       d.launchTimer=.16+(1-d.skill)*.62;d.overtakes=0;d.overtakeTargetId=null;
       d.fuel=100;d.tireWear=0;d.compound='MEDIUM';d.pitTimer=0;d.pitStops=0;
       d.pressure=0;d.mistakes=0;d.mistakeCooldown=0;d.defending=false;d.stintLaps=0;
-      d.vehicle.reset();d.fx=null;d.brakeTemp=180;mechanical=[];d.penaltySeconds=0;d.timePenalty=0;d.trackLimitCount=0;d.driveThrough=null;pendingPenalties=[];d.retired=false;d.retiredReason=null;d.retireSeverity=0;d.parked=false;d.retireClock=0;d.pitUnderSC=false;d.collisionEnabled=true;pendingRetirements=[];d.relationshipMemory=Object.create(null);d.pitReason=null;d.pitCompound=null;d.lastMistake=null;
+      d.vehicle.reset();d.fx=null;d.brakeTemp=180;d.damage=0;d.stintStart=d.distance;d.coolingMode=false;mechanical=[];d.penaltySeconds=0;d.timePenalty=0;d.trackLimitCount=0;d.driveThrough=null;pendingPenalties=[];d.retired=false;d.retiredReason=null;d.retireSeverity=0;d.parked=false;d.retireClock=0;d.pitUnderSC=false;d.collisionEnabled=true;pendingRetirements=[];d.relationshipMemory=Object.create(null);d.pitReason=null;d.pitCompound=null;d.lastMistake=null;
     }
     return {playerGridPosition:selectedGridPosition,grid:getStandings(0)};
   }
@@ -334,6 +351,8 @@ export function createOpponents(lapDistance=4563) {
   function finishFormation() {
     for(const d of drivers){d.distance=d.gridDistance;d.speed=0;d.launchTimer=.16+(1-d.skill)*.62;}
   }
+  // Contact damages the AI car the same way it damages the player (body/suspension), scaled by the same impact severity.
+  function applyDamage(id,amount){const d=drivers.find(x=>x.id===id);if(!d||d.retired)return 0;d.damage=clamp((d.damage||0)+(Number(amount)||0),0,100);return d.damage;}
   function drainMechanical() { const out=mechanical; mechanical=[]; return out; }
   function drainRetirements() { const out=pendingRetirements; pendingRetirements=[]; return out; }
   // Is a stopped (not yet recovered) car still blocking the track?
@@ -349,5 +368,5 @@ export function createOpponents(lapDistance=4563) {
     });
     return {playerDistance:playerNew,gridSlot:field.findIndex(c=>c.isPlayer)+1};
   }
-  return {drivers,update,getStandings,reset,drainRetirements,drainMechanical,drainPenalties,awardDriveThrough,startFormation,formationStep,finishFormation,blockingCar,formUpGrid};
+  return {drivers,applyDamage,update,getStandings,reset,drainRetirements,drainMechanical,drainPenalties,awardDriveThrough,startFormation,formationStep,finishFormation,blockingCar,formUpGrid};
 }

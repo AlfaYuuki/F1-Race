@@ -217,3 +217,19 @@ Validation, balancing and hardening of the V1.30.0 mechanical model. No new feat
 **AI reliability (20 repeatable seeds per distance, ambient 18-36 °C, wear scale 0.9-1.15)**: 10 laps - 1/20 races had failures (2 engine failures in that one hot race); 20 laps - 9/20 races, 13 failures; 30 laps - 9/20 races, 15 failures. Every failure was an engine failure on one of the two marginal-cooling cars; sound cars finished. Failures remain possible but are not frequent.
 
 **Known limitations**: AI braking is inferred from its target-speed model rather than driver input; weak-car profiles are deterministic per driver; suspension condition is driven by body damage only; the 3-stop AI pit cap still applies.
+
+## V1.30.6 — Milestone 30.6: Simulation Integrity, Reliability & Natural Race Validation
+
+Hardening release on top of V1.30.5 (recovery point `bc7f238`). No new features, no tyre-system changes.
+
+**Red-flag suspension (player and AI).** While a red flag / restart is active, fuel, tyre wear, tyre/brake/engine temperatures, mechanical wear and failure progression are frozen; retirements and race completion cannot happen. The roll to a stop can no longer complete a lap or the race. The free tyre change under a red flag is now tyre-only (`applyTyreService`): it no longer refuels, repairs, cools or counts as a pit stop.
+
+**Player/AI parity.** AI cars use the shared fuel-burn and tyre-wear constants (`FUEL_BURN`, `COMPOUND_WEAR`, `fuelBurnRate`). AI cars now take damage from contact (`applyDamage`) which costs pace and drives the same suspension stage as the player. AI servicing only resets what a stop can service (pads, engine heat, part of the gearbox, damage on a mechanical stop); engine wear is never reset. AI pit stops are no longer a lock-out: after the routine 3 stops a critical part or an empty tank can still be serviced (hard ceiling 8). A hot AI engine is nursed (lift-and-coast) with hysteresis, like the engineer's advice to the player.
+
+**Numerical hardening.** `stepBrakeTemp` sanitises every input (a `-Infinity` speed with an `Infinity` heat multiplier produced NaN).
+
+**Test hook.** `?e2e` exposes `__debug.setLapCap(n)` so long races (20/30 laps) can be started for validation. The product limit stays Quick Race 1-10.
+
+**Validation (exact results are in the commit message / final report).** 204 automated tests; reliability runs at 5/10/20/30 laps from 15 to 40 °C; natural browser races of 5, 10, 20 and 30 laps; a browser red-flag and restart test; 17-size layout gate; validator.
+
+**Known limitations.** The two marginal-cooling cars (fernandez, alvarez) are deterministic weak profiles; in extreme heat (36 °C and above) over 20+ laps they fail with engine failure every time, and one natural 30-lap race (in-game weather) retired both. Natural browser races ran on a virtual clock (20 fps simulation step) with a bot driving through the public input API; they are not real-time device performance tests.

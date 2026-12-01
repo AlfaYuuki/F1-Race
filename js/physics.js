@@ -1,13 +1,13 @@
-import { createVehicle, stepBrakeTemp, PIT_GEARBOX_RECOVERY } from './vehicle.js';
+import { createVehicle, stepBrakeTemp, PIT_GEARBOX_RECOVERY, FUEL_BURN, COMPOUND_WEAR } from './vehicle.js';
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 // Calibrated against the sampled Fuji layout: a full tank supports one 12.5-lap stint.
-const FUEL_BURN_BASE = 0.06;
-const FUEL_BURN_SPEED = 0.06;
+const FUEL_BURN_BASE = FUEL_BURN.base;
+const FUEL_BURN_SPEED = FUEL_BURN.speed;
 const COMPOUNDS = {
-  SOFT: { grip: 1.08, wear: 0.18 },
-  MEDIUM: { grip: 1, wear: 0.115 },
-  HARD: { grip: 0.94, wear: 0.07 },
-  INTER: { grip: 0.86, wear: 0.13 }
+  SOFT: { grip: 1.08, wear: COMPOUND_WEAR.SOFT },
+  MEDIUM: { grip: 1, wear: COMPOUND_WEAR.MEDIUM },
+  HARD: { grip: 0.94, wear: COMPOUND_WEAR.HARD },
+  INTER: { grip: 0.86, wear: COMPOUND_WEAR.INTER }
 };
 // Tyre operating windows (°C): grip peaks inside the window, falls off when
 // cold, and overheating also accelerates wear.
@@ -89,15 +89,16 @@ export function createPhysics() {
       // Higher wing settings add drag, slipstream removes up to 18% of it.
       const aeroDrag = (1 + (aeroSetup - 50) / 50 * .12) * fx.dragMult;
       const drag = (7 + this.speed * .105) * aeroDrag * (1 - .18 * draft);
+      const suspended = !!options.mechanicalFrozen; // red flag / restart: the race clock, consumables and thermals are frozen
       const brakeForce = braking ? 245 * stats.braking * brakeFade(this.brakeTemp) * lightness * fx.brake : 0;
       this.speed = clamp(this.speed + (throttle - drag - brakeForce) * dt, 0, maxSpeed);
       const airflow = clamp(this.speed / 330, 0, 1);
-      this.brakeTemp = stepBrakeTemp(this.brakeTemp, previousSpeed, this.speed, braking, dt, fx.brakeHeatMult);
-      if (this.fuel > 0 && this.speed > 2) {
+      if (!suspended) this.brakeTemp = stepBrakeTemp(this.brakeTemp, previousSpeed, this.speed, braking, dt, fx.brakeHeatMult);
+      if (!suspended && this.fuel > 0 && this.speed > 2) {
         this.fuel = Math.max(0, this.fuel - (FUEL_BURN_BASE + this.speed / 330 * FUEL_BURN_SPEED) * dt);
       }
       const thermal = tyreTempEffects(this.compound, this.tyreTemp);
-      if (this.speed > 35) this.tireWear = Math.min(100, this.tireWear + COMPOUNDS[this.compound].wear * dt * weatherWear * thermal.wear * (1 + Math.abs(this.driftAngle) * 1.6) * (this.offRoad ? 1.8 : 1));
+      if (!suspended && this.speed > 35) this.tireWear = Math.min(100, this.tireWear + COMPOUNDS[this.compound].wear * dt * weatherWear * thermal.wear * (1 + Math.abs(this.driftAngle) * 1.6) * (this.offRoad ? 1.8 : 1));
       const digital = (input.has('right') ? 1 : 0) - (input.has('left') ? 1 : 0);
       const steer = clamp(digital + (Number.isFinite(steerAxis) ? steerAxis : 0), -1, 1);
       const velocityRatio = this.speed / 330;
@@ -128,7 +129,7 @@ export function createPhysics() {
       // Tyre temperature: heated by speed, cornering load, braking and sliding; cooled by airflow.
       const lateralLoad = Math.min(1, Math.abs(this.lateralVelocity) * 1.2 + Math.abs(steer) * velocityRatio * .6);
       const tyreTarget = AMBIENT_TEMP + velocityRatio * 68 + lateralLoad * 46 + (braking ? 22 * velocityRatio : 0) + (this.offRoad ? 18 : 0) + (accelerating && this.wheelspin > 0 ? 14 : 0) + Math.abs(this.driftAngle) * 55;
-      this.tyreTemp += (tyreTarget - this.tyreTemp) / 7 * Math.min(dt, .1) * (this.speed > 2 ? 1 : .15);
+      if (!suspended) this.tyreTemp += (tyreTarget - this.tyreTemp) / 7 * Math.min(dt, .1) * (this.speed > 2 ? 1 : .15);
       const longitudinalG = dt > 0 ? ((this.speed - previousSpeed) / 3.6) / dt / 9.81 : 0;
       const lateralG = clamp((steer * .85 - curve * .7 + this.lateralVelocity * .45) * velocityRatio, -3.5, 3.5);
       this.telemetry = {
@@ -223,6 +224,11 @@ export function createPhysics() {
       this.fuel = clamp(Number(fuelTarget) || this.fuel, this.fuel, 100);
       if (repair) this.damage = 0;
       this.pitStops += 1;
+    },
+    // Tyre-only service (the free change allowed under a red flag): nothing else on the car is touched and no pit stop is counted.
+    applyTyreService(compound) {
+      const selected = Object.prototype.hasOwnProperty.call(COMPOUNDS, compound) ? compound : this.compound;
+      this.compound = selected; this.tireWear = 0; this.tyreTemp = START_TYRE_TEMP + 8;
     },
     reset() {
       this.speed = 0; this.playerX = 0; this.distance = 0; this.offRoad = false;

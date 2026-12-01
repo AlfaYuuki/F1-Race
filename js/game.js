@@ -17,6 +17,7 @@ const formatTime=ms=>{if(ms==null||!Number.isFinite(ms))return '--:--.---';const
 export function createGame(canvas,callbacks={}) {
   const physics=createPhysics(),renderer=createRenderer(canvas),input=new Set(),opponents=createOpponents(LAP_DISTANCE);
   let playerColor='#df3039';
+  let lapCap=10; // product limit (Quick Race 1-10); only the ?e2e test hook can raise it for long-distance validation
   let state='ready',last=0,elapsed=0,raceDistance=0,lap=1,countdownTimer=null,raf=0,impactPulse=0,hudAccumulator=0,weatherAccumulator=0,finishTimestamp=0;
   let sessionType='race',sessionLaps=TOTAL_LAPS,finishNotified=false;
   let lapElapsed=0,lastLap=null,bestLap=null,sector=1,sectorElapsed=0,playerHasLaunched=false;
@@ -93,7 +94,7 @@ export function createGame(canvas,callbacks={}) {
     const g=opponents.formUpGrid(raceDistance);raceDistance=g.playerDistance;
     physics.speed=0;physics.playerX=g.gridSlot%2?-.42:.42;input.clear();
     // Red-flag rule: tyres may be changed while the race is suspended.
-    if(physics.tireWear>35){physics.applyPitService(physics.compound,Math.max(physics.fuel,40),false);notify('FREE TYRE CHANGE UNDER THE RED FLAG');}
+    if(physics.tireWear>35){physics.applyTyreService(physics.compound);notify('FREE TYRE CHANGE UNDER THE RED FLAG');}
     notify('GRID SLOT P'+g.gridSlot+' — STANDING RESTART');
   }
   function setInput(action,active){if(!raceStartGate.acceptsInput()&&active){if(action==='accelerate'&&regsOn&&state==='countdown'&&!formation&&startLights>=1&&armJump&&startLights>=3)jumpStart=true;return;}if(!active&&action==='accelerate'&&state==='countdown')armJump=true;active?input.add(action):input.delete(action);}
@@ -134,7 +135,7 @@ export function createGame(canvas,callbacks={}) {
   function start(playerGridPosition=10,options={}){
     if(state==='running'||state==='countdown')return;
     sessionType=['practice','qualifying','race'].includes(options.type)?options.type:'race';
-    sessionLaps=normalizeRaceLaps(options.laps,sessionType==='race'?10:TOTAL_LAPS);
+    sessionLaps=normalizeRaceLaps(options.laps,sessionType==='race'?lapCap:TOTAL_LAPS);
     finishNotified=false;finishTimestamp=0;
     // A new session must never inherit a held key, touch button or steering axis.
     input.clear();steerAxis=0;
@@ -236,7 +237,8 @@ export function createGame(canvas,callbacks={}) {
       const driftEvents=physics.consumeDriftEvents();if(driftEvents.banked)notify('DRIFT +'+driftEvents.banked+' PTS');if(driftEvents.spin)notify('SPIN — LIFT OFF AND COUNTER-STEER EARLIER');
       if(pitPhase==='entry'){pitTimer-=dt;if(pitTimer<=0&&pitPlan?.driveThrough){penalties.serveDriveThrough();pitPhase='exit';pitTimer=1.25;rcEvent('penalty','DRIVE-THROUGH SERVED',{});callbacks.onPenalty?.(penalties.summary());}else if(pitTimer<=0){pitPhase='service';pitTimer=4.2;physics.speed=0;callbacks.onPitService?.(true);notify('CAR IN PIT BOX — CREW AT WORK');}}
       else if(pitPhase==='exit'){pitTimer-=dt;if(pitTimer<=0){pitPhase=null;pitPlan=null;notify('PIT EXIT — BACK TO RACING');}}
-      raceDistance+=physics.speed/3.6*dt;
+      // While suspended the car may only roll to a stop: that roll can never complete a lap (no lap or finish progress under a red flag).
+      {const next=raceDistance+physics.speed/3.6*dt;raceDistance=regsOn&&(rcSnap.mode==='red'||rcSnap.mode==='restart')&&Math.floor(next/LAP_DISTANCE)>Math.floor(raceDistance/LAP_DISTANCE)?Math.floor(next/LAP_DISTANCE)*LAP_DISTANCE-.5:next;}
     }
     opponents.update(dt,raceDistance,curveAt,{...currentWeather,totalLaps:sessionLaps,playerLane:physics.playerX,raceControl:regsOn?rcSnap:null,raceElapsed:raceClock,retirements:regsOn});
     if(physics.speed>=25)playerHasLaunched=true;
@@ -248,7 +250,7 @@ export function createGame(canvas,callbacks={}) {
       if(rival){
         const closingSpeed=Math.abs(physics.speed-(Number(rival.speed)||0));
         const severity=Math.min(1,Math.max(.2,.25+closingSpeed/160+Math.abs(physics.lateralVelocity)*.12));
-        physics.impact(physics.playerX<=(rival.currentLane??rival.lane)?-1:1,severity);
+        physics.impact(physics.playerX<=(rival.currentLane??rival.lane)?-1:1,severity);opponents.applyDamage(rival.id,8*severity);
         impactPulse=1;
         renderer.triggerImpact?.();
         notify('CONTACT — MOMENTUM LOST');
@@ -296,6 +298,8 @@ export function createGame(canvas,callbacks={}) {
     if(currentSector!==sector){notify('SECTOR '+sector+' COMPLETE — '+formatTime(sectorElapsed));callbacks.onSector?.({sector:'S'+sector,time:sectorElapsed});sector=currentSector;sectorElapsed=0;}
     if(currentLapIndex>previousLapIndex){lastLap=lapElapsed;bestLap=bestLap===null?lastLap:Math.min(bestLap,lastLap);if(regsOn)for(const c of penalties.onLapCompleted(currentLapIndex+1)){rcEvent('penalty','DRIVE-THROUGH NOT SERVED — +'+c.seconds+'S',{seconds:c.seconds});callbacks.onPenalty?.(penalties.summary());}lapElapsed=0;sector=1;sectorElapsed=0;notify('LAP '+(currentLapIndex+1)+' — '+formatTime(lastLap));}
     const sessionDistance=LAP_DISTANCE*sessionLaps;
+    // The race can never be completed while it is suspended (red flag / restart): the car is held on the line until racing resumes.
+    if(regsOn&&(rcSnap.mode==='red'||rcSnap.mode==='restart')&&raceDistance>=sessionDistance){raceDistance=sessionDistance-.5;physics.speed=0;}
     if(raceDistance>=sessionDistance){raceDistance=sessionDistance;state='finished';finishTimestamp=performance.now();physics.speed=0;pitPhase=null;callbacks.onPitService?.(false);notify(sessionType==='practice'?'PRACTICE COMPLETE':sessionType==='qualifying'?'QUALIFYING COMPLETE':'CHEQUERED FLAG — RACE COMPLETE!');
       if(!finishNotified){finishNotified=true;callbacks.onFinish?.(finishPayload());}}
     lap=Math.max(1,Math.min(sessionLaps,Math.floor(raceDistance/LAP_DISTANCE)+1));  // a car on the grid is still on lap 1
@@ -310,5 +314,5 @@ export function createGame(canvas,callbacks={}) {
   }
   function idleFrame(now){if(state==='running'||state==='countdown')return;const finishAge=state==='finished'&&finishTimestamp?Math.max(0,(now-finishTimestamp)/1000):0;renderer.render({position:state==='finished'?raceDistance/LAP_DISTANCE:now/1000*(formation?.045:.012),playerX:state==='finished'?physics.playerX:0,speed:0,offRoad:state==='finished'?physics.offRoad:false,running:false,opponents:[],weather:currentWeather,elapsed,raceState:state,finishAge,dt:1/60});raf=requestAnimationFrame(idleFrame);}
   function init(){opponents.reset(10);renderer.resize();renderer.render({position:0,playerX:0,speed:0,offRoad:false,running:false,opponents:[]});updateHud();raf=requestAnimationFrame(idleFrame);}
-  return {init,start,setInput,setSteerAxis,togglePause,requestPit,requestDriveThrough,getRaceLog:()=>raceLog.entries(),__debug:{raceControl,penalties,opponents,physics,reportIncident:i=>raceControl.reportIncident(i),getRaceDistance:()=>raceDistance,setRaceDistance:v=>{raceDistance=v;},isFormation:()=>formation},setCarConfig:config=>{physics.setCarConfig(config);playerColor=config?.color||'#df3039';},getState:()=>state,getPitPhase:()=>pitPhase};
+  return {init,start,setInput,setSteerAxis,togglePause,requestPit,requestDriveThrough,getRaceLog:()=>raceLog.entries(),__debug:{setLapCap:n=>{lapCap=Math.max(1,Math.min(40,Math.round(Number(n)||10)));},raceControl,penalties,opponents,physics,reportIncident:i=>raceControl.reportIncident(i),getRaceDistance:()=>raceDistance,setRaceDistance:v=>{raceDistance=v;},isFormation:()=>formation},setCarConfig:config=>{physics.setCarConfig(config);playerColor=config?.color||'#df3039';},getState:()=>state,getPitPhase:()=>pitPhase};
 }

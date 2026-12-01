@@ -16,6 +16,10 @@ export const THRESHOLD = Object.freeze({ warning: 70, critical: 88, failed: 100 
 // Pad wear (% per second of braking from top speed). Calibrated so a normal lap costs ~2% and a 30-lap race needs one stop.
 const BRAKE_WEAR_RATE = .42;
 export const PIT_GEARBOX_RECOVERY = .25;
+// Consumption constants shared by the player's physics and every AI car (fuel % per second, tyre wear % per second per compound).
+export const FUEL_BURN = Object.freeze({ base: 0.06, speed: 0.06 });
+export const COMPOUND_WEAR = Object.freeze({ SOFT: 0.18, MEDIUM: 0.115, HARD: 0.07, INTER: 0.13 });
+export const fuelBurnRate = speed => FUEL_BURN.base + clamp((Number(speed) || 0) / 330, 0, 1) * FUEL_BURN.speed;
 export const ENGINE = Object.freeze({ ambient: 25, hot: 118, over: 132, overRev: 11600 });
 // Failure severity matches RETIREMENT_REASONS in regulations.js (2 = stops on track, 3 = crash risk).
 export const FAILURE = Object.freeze({
@@ -30,8 +34,9 @@ export const BRAKE_THERMAL = Object.freeze({ ambient: 30, max: 1100, heat: 800 }
 export function stepBrakeTemp(temp, previousSpeed, speed, braking, dt, heatMult = 1) {
   const t = Number.isFinite(Number(temp)) ? Number(temp) : BRAKE_THERMAL.ambient;
   const step = clamp(Number(dt) || 0, 0, .1);
-  const heat = braking ? clamp((Number(previousSpeed) || 0) / 330, 0, 1) * BRAKE_THERMAL.heat * (Number(heatMult) || 1) : 0;
-  const airflow = clamp((Number(speed) || 0) / 330, 0, 1);
+  const mult = clamp(num(heatMult, 1) || 1, 0, 3);
+  const heat = braking ? clamp(num(previousSpeed) / 330, 0, 1) * BRAKE_THERMAL.heat * mult : 0;
+  const airflow = clamp(num(speed) / 330, 0, 1);
   return clamp(t + (heat - (t - BRAKE_THERMAL.ambient) * (.25 + airflow * .6)) * step, BRAKE_THERMAL.ambient, BRAKE_THERMAL.max);
 }
 // A gearbox speed cap is expressed against the player's 330 km/h physics limit. The AI cruises well below that, so it applies the
