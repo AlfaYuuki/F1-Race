@@ -1,3 +1,4 @@
+import { SLOPE_GAIN } from './circuits.js';
 import { createVehicle, stepBrakeTemp, PIT_GEARBOX_RECOVERY, FUEL_BURN, COMPOUND_WEAR } from './vehicle.js';
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 // Calibrated against the sampled Fuji layout: a full tank supports one 12.5-lap stint.
@@ -77,6 +78,17 @@ export function createPhysics() {
       const speedFactor = 1 - this.speed / (maxSpeed + 30);
       const aeroSetup = this.carConfig.setup?.aero ?? 50;
       const draft = clamp(Number(options.draft) || 0, 0, 1);
+      // Circuit properties (M31). With no circuit, or Fuji's reference values, every term below is neutral.
+      const circ = options.circuit || null;
+      const cnum = (v, d) => Number.isFinite(Number(v)) && v != null ? Number(v) : d;
+      const circuitGrip = clamp(cnum(circ?.grip, 1), .85, 1.15);
+      const roughExcess = clamp(cnum(circ?.roughness, .25) - .25, -.25, .75);           // 0 at Fuji's .25
+      const widthScale = clamp(cnum(circ?.widthScale, 1), .7, 1.8);                        // >1: narrow road, lanes are tighter
+      const runoffDrag = clamp(cnum(circ?.runoffDrag, 1), .8, 2.5);
+      const kerbLoss = Math.max(0, cnum(circ?.kerbHeight, .5) - .5) * .12;               // 0 at Fuji's .5
+      const walled = circ?.boundary === 'wall';
+      const offAt = walled ? .985 : .88;
+      const slopeAccel = clamp(cnum(circ?.slope, 0), -.2, .2) * 9.81 * 3.6 * SLOPE_GAIN; // km/h per second along the gradient
       this.draft = draft;
       // A lighter car (fuel burnt off) accelerates and stops harder; 1.0 at a full tank.
       const lightness = 1 + (100 - this.fuel) / 100 * .05;
@@ -91,7 +103,7 @@ export function createPhysics() {
       const drag = (7 + this.speed * .105) * aeroDrag * (1 - .18 * draft);
       const suspended = !!options.mechanicalFrozen; // red flag / restart: the race clock, consumables and thermals are frozen
       const brakeForce = braking ? 245 * stats.braking * brakeFade(this.brakeTemp) * lightness * fx.brake : 0;
-      this.speed = clamp(this.speed + (throttle - drag - brakeForce) * dt, 0, maxSpeed);
+      this.speed = clamp(this.speed + (throttle - drag - brakeForce - slopeAccel) * dt, 0, maxSpeed);
       const airflow = clamp(this.speed / 330, 0, 1);
       if (!suspended) this.brakeTemp = stepBrakeTemp(this.brakeTemp, previousSpeed, this.speed, braking, dt, fx.brakeHeatMult);
       if (!suspended && this.fuel > 0 && this.speed > 2) {
@@ -107,9 +119,10 @@ export function createPhysics() {
       // Downforce rises with the square of speed (scaled by wing setup) and is lost in dirty air.
       this.downforce = clamp((aeroSetup / 50) * airflow * airflow * (1 - .6 * draft) * fx.downforceMult, 0, 1.6);
       const downforceGrip = 1 + this.downforce * .10;
-      const tyreGrip = thermal.grip * downforceGrip * COMPOUNDS[this.compound].grip * (1 - this.tireWear / 100 * .62) * stats.grip * setupGrip * suspensionGrip * weatherGrip * trackGrip;
+      const tyreGrip = thermal.grip * downforceGrip * COMPOUNDS[this.compound].grip * (1 - this.tireWear / 100 * .62) * stats.grip * setupGrip * suspensionGrip * weatherGrip * trackGrip * circuitGrip * (1 - Math.max(0, roughExcess) * .05);
       const damageGrip = 1 - this.damage / 100 * .42;
-      const grip = (this.offRoad ? .42 : 1) * tyreGrip * damageGrip;
+      const onKerb = Math.abs(this.playerX) > .8 && Math.abs(this.playerX) < offAt;
+      const grip = (this.offRoad ? .42 / (1 + (runoffDrag - 1) * .3) : 1) * tyreGrip * damageGrip * (onKerb ? 1 - kerbLoss : 1);
       this.lastGrip = grip;
       // Heavy braking while turning loads the front axle and unloads the rear: less bite on turn-in.
       const turnInPenalty = braking ? 1 - .15 * Math.abs(steer) : 1;
@@ -119,10 +132,25 @@ export function createPhysics() {
       this.lateralVelocity *= Math.max(0, 1 - dt * (3.2 + velocityRatio * 1.2) * diffStability);
       this.lateralVelocity -= curve * velocityRatio * .28 * dt;
       this.updateDrift(dt, steer, grip, braking, accelerating, curve, velocityRatio);
-      this.playerX += this.lateralVelocity * dt * (1.4 + velocityRatio * 1.2);
-      this.offRoad = Math.abs(this.playerX) > .88;
-      if (this.offRoad) {
-        this.speed = Math.max(0, this.speed - (48 + this.speed * .38) * dt);
+      // Surface roughness shakes the car sideways a little (deterministic, speed dependent); neutral at Fuji's roughness.
+      if (roughExcess > 0 && this.speed > 20) this.lateralVelocity += (Math.sin(this.distance * .53) + Math.sin(this.distance * 1.31)) * roughExcess * .05 * velocityRatio * dt * 10;
+      this.playerX += this.lateralVelocity * dt * (1.4 + velocityRatio * 1.2) * widthScale;
+      this.offRoad = Math.abs(this.playerX) > offAt;
+      if (walled) {
+        // Street circuit: the barrier is a wall, not run-off. Contact costs speed and damage and throws the car back.
+        this.wallCooldown = Math.max(0, (this.wallCooldown || 0) - dt);
+        if (Math.abs(this.playerX) > 1) {
+          const side = Math.sign(this.playerX);
+          if (!this.wallCooldown && !suspended && this.speed > 15) {
+            this.impact(-side, clamp(this.speed / 260 + Math.abs(this.lateralVelocity) * .4, .2, 1));
+            this.wallHits = (this.wallHits || 0) + 1;
+            this.wallCooldown = .45;
+          }
+          this.playerX = side * 1;
+          this.lateralVelocity = -side * Math.abs(this.lateralVelocity) * .25;
+        }
+      } else if (this.offRoad) {
+        this.speed = Math.max(0, this.speed - (48 + this.speed * .38) * runoffDrag * dt);
         this.lateralVelocity *= .94;
       }
       this.playerX = clamp(this.playerX, -1.35, 1.35);

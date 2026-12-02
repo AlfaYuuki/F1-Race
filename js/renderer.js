@@ -145,6 +145,8 @@ function createGeometry() {
 }
 
 export function createRenderer(canvas) {
+  let circuit = null;   // active circuit (data-driven); null = Fuji reference look
+  const env = () => circuit?.environment || null;
   let gl;
   try {
     gl = canvas.getContext('webgl', {
@@ -287,23 +289,24 @@ export function createRenderer(canvas) {
     mesh.colors.length = 0;
     const roadSegments = touchQuality ? 64 : 118;
     const segmentLength = 4.2;
-    const lapDistance = 4563;
-    const path = buildRoadPath({ position, lapDistance, segments: roadSegments, segmentLength });
+    const lapDistance = circuit?.lapDistance || 4563;
+    const E = env();
+    const path = circuit ? buildRoadPath({ position, lapDistance, segments: roadSegments, segmentLength, curveFn: circuit.curveAt, elevationFn: circuit.elevationAt }) : buildRoadPath({ position, lapDistance, segments: roadSegments, segmentLength });
     const roadPoints = path.points;
     const travelledThisLap = path.travelled;
-    const half = 5.5;
+    const half = 5.5 * (circuit ? circuit.track.width / 15 : 1);
     const wetness = clamp(Number(weather?.rain)||0,0,.9);
     const edge = (p, off, dy = 0) => [p.x + p.nx * off, p.y + dy, p.z + p.nz * off];
 
-    mesh.quad([-900,-2.5,-60],[900,-2.5,-60],[900,-2.5,700],[-900,-2.5,700],[.28,.43,.29]);
+    mesh.quad([-900,-2.5,-60],[900,-2.5,-60],[900,-2.5,700],[-900,-2.5,700],E ? E.ground[0] : [.28,.43,.29]);
     for (let i = 0; i < roadSegments; i++) {
       const a = roadPoints[i], b = roadPoints[i+1];
       const worldSegment = Math.floor(travelledThisLap / segmentLength) + i;
-      const roadBase = worldSegment % 2 ? [.19,.21,.23] : [.22,.24,.26];
+      const roadBase = E ? E.road[worldSegment % 2 ? 0 : 1] : (worldSegment % 2 ? [.19,.21,.23] : [.22,.24,.26]);
       const roadTint = roadBase.map(channel=>channel*(1-wetness*.22)+.12*wetness);
-      const kerb = i % 2 ? [.88,.85,.78] : [.78,.18,.2];
+      const kerb = E ? E.kerb[i % 2 ? 0 : 1] : (i % 2 ? [.88,.85,.78] : [.78,.18,.2]);
       // Grass verge follows the road so hills and bends read clearly against the ground plane.
-      const grass = worldSegment % 2 ? [.27,.45,.29] : [.31,.5,.32];
+      const grass = E ? E.ground[worldSegment % 2 ? 0 : 1] : (worldSegment % 2 ? [.27,.45,.29] : [.31,.5,.32]);
       mesh.quad(edge(a,-half-.42,-.01), edge(a,-half-30,-.02), edge(b,-half-30,-.02), edge(b,-half-.42,-.01), grass);
       mesh.quad(edge(a,half+.42,-.01), edge(b,half+.42,-.01), edge(b,half+30,-.02), edge(a,half+30,-.02), grass);
       mesh.quad(edge(a,-half), edge(a,half), edge(b,half), edge(b,-half), roadTint);
@@ -313,17 +316,28 @@ export function createRenderer(canvas) {
       }
       mesh.quad(edge(a,-half-.42,.025), edge(a,-half,.025), edge(b,-half,.025), edge(b,-half-.42,.025), kerb);
       mesh.quad(edge(a,half,.025), edge(a,half+.42,.025), edge(b,half+.42,.025), edge(b,half,.025), kerb);
+      if (E && E.barrier !== 'none') {
+        // Per-circuit barriers: tall concrete walls (street), armco rails, or tyre stacks.
+        const hgt = E.barrier === 'wall' ? 1.1 : E.barrier === 'tyre' ? .7 : .55;
+        const tint = E.barrier === 'wall' ? [.72,.72,.7] : E.barrier === 'tyre' ? [.08,.08,.09] : [.78,.8,.82];
+        const bo = half + (E.barrier === 'wall' ? .55 : 1.2);
+        for (const side of [-1, 1]) {
+          const o = side * bo;
+          mesh.quad(edge(a,o,0), edge(b,o,0), edge(b,o,hgt), edge(a,o,hgt), tint);
+          mesh.quad(edge(a,o,hgt), edge(b,o,hgt), edge(b,o+side*.25,hgt), edge(a,o+side*.25,hgt), [tint[0]*.8,tint[1]*.8,tint[2]*.8]);
+        }
+      }
       if (worldSegment % 9 === 0) {
         const stripeWidth = .12;
         mesh.quad(edge(a,-stripeWidth,.035), edge(a,stripeWidth,.035), edge(b,stripeWidth,.035), edge(b,-stripeWidth,.035), [.82,.82,.75]);
       }
-      if (worldSegment % (touchQuality ? 9 : 7) === 0 && i > 4 && worldSegment % 21 !== 0) {
+      if (worldSegment % (touchQuality ? 9 : 7) === 0 && i > 4 && worldSegment % 21 !== 0 && (!E || ((worldSegment * 37) % 100) / 100 < E.trees)) {
         const l = edge(a, -9 - (i%3)), r = edge(a, 10 + (i%4));
         mesh.tree(l[0], l[2], 2.8 + (i%4)*.2, l[1]);
         mesh.tree(r[0], r[2], 3.1, r[1]);
       }
       // Grandstands on BOTH sides, rotated to follow the bend.
-      if (worldSegment % (touchQuality ? 28 : 21) === 0 && i > 8) {
+      if (worldSegment % (touchQuality ? 28 : 21) === 0 && i > 8 && (!E || ((worldSegment * 53) % 100) / 100 < E.stands)) {
         for (const side of [-1, 1]) {
           const base = edge(a, side * 10.2);
           const put = (lx, lz) => [base[0] + a.nx * lx + a.dx * lz, base[2] + a.nz * lx + a.dz * lz];
@@ -339,7 +353,7 @@ export function createRenderer(canvas) {
           stand(0, 2.55, -4.9, 6.25, .12, .22, [.85,.13,.16]);
         }
       }
-      if (worldSegment % (touchQuality ? 35 : 28) === 0 && i > 8) {
+      if (worldSegment % (touchQuality ? 35 : 28) === 0 && i > 8 && (!E || E.buildings > 0 && ((worldSegment * 29) % 100) / 100 < E.buildings + .2)) {
         const base = edge(a, 15);
         mesh.box(base[0], base[1] + .05, base[2], 5.8, 2.0, 8.5, [.22,.27,.3], a.h);
         mesh.box(base[0], base[1] + 2.08, base[2], 6.2, .18, 8.8, [.76,.12,.14], a.h);
@@ -377,8 +391,26 @@ export function createRenderer(canvas) {
       mesh.box(cx + w * .22, cy + 6, cz + 1, w * .55, 7, 11, [.985, .99, 1]);
       mesh.box(cx - w * .3, cy + 3, cz - 1, w * .4, 5, 9, [.94, .96, .975]);
     }
-    mesh.mountain(470, 48 - farHeading * 160, 86, 86);
-    mesh.mountain(500, -95 - farHeading * 160, 65, 54);
+    const backdrop = E?.backdrop || 'fuji';
+    if (backdrop === 'fuji') {
+      mesh.mountain(470, 48 - farHeading * 160, 86, 86);
+      mesh.mountain(500, -95 - farHeading * 160, 65, 54);
+    } else if (backdrop === 'harbour') {
+      // Monte-Carlo hillside apartments and a row of masts on the harbour.
+      for (let k = 0; k < 9; k++) mesh.box(-260 + k * 62 - farHeading * 160, 18 + (k % 3) * 8, 470, 34, 36 + (k % 3) * 16, 18, [.82 - (k % 3) * .05, .76, .66]);
+      for (let k = 0; k < 6; k++) mesh.box(-120 + k * 55 - farHeading * 160, 8, 400, .8, 16, .8, [.92,.92,.95]);
+    } else if (backdrop === 'forest') {
+      for (let k = 0; k < 12; k++) mesh.mountain(480 + (k % 2) * 20, -330 + k * 60 - farHeading * 160, 50, 34 + (k % 4) * 8);
+    } else if (backdrop === 'ferris') {
+      mesh.mountain(480, -120 - farHeading * 160, 70, 38);
+      mesh.mountain(500, 90 - farHeading * 160, 60, 30);
+      const fx = 140 - farHeading * 160;
+      for (let k = 0; k < 12; k++) { const t = k / 12 * Math.PI * 2; mesh.box(fx + Math.cos(t) * 26, 34 + Math.sin(t) * 26, 430, 2.4, 2.4, 2.4, [.9,.25 + (k % 3) * .2,.3]); }
+      mesh.box(fx, 8, 430, 2, 16, 2, [.8,.8,.82]);
+    } else {
+      mesh.mountain(470, 20 - farHeading * 160, 120, 28);
+      mesh.mountain(500, -150 - farHeading * 160, 90, 22);
+    }
 
     for (const driver of opponents) {
       if (!isForwardOpponent(driver.relativeDistance)) continue;
@@ -428,7 +460,7 @@ export function createRenderer(canvas) {
       const intensity = clamp((Math.abs(driftAngle) - .1) / .4, 0, 1);
       const sc = Math.cos(carYaw), sn = Math.sin(carYaw);
       for (let puff = 0; puff < 9; puff++) {
-        const age = (puff + (position * 4563 * .35) % 1) / 9;
+        const age = (puff + (position * (circuit?.lapDistance || 4563) * .35) % 1) / 9;
         const side = puff % 2 ? 1 : -1;
         const lx = side * .8 + Math.sin(puff * 12.9898 + position * 40) * .35, lz = -2.6 - age * 7;
         const px = playerWorldX + lx * sc + lz * sn, pz = 9 - lx * sn + lz * sc;
@@ -459,7 +491,7 @@ export function createRenderer(canvas) {
 
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);
-    gl.clearColor(.43-wetness*.07,.59-wetness*.08,.68-wetness*.07,1);
+    gl.clearColor((E ? E.sky[0] * .86 : .43)-wetness*.07,(E ? E.sky[1] * .82 : .59)-wetness*.08,(E ? E.sky[2] * .75 : .68)-wetness*.07,1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.useProgram(program);
     gl.uniformMatrix4fv(matrixLocation, false, viewProjection);
@@ -487,5 +519,6 @@ export function createRenderer(canvas) {
   canvas.addEventListener('webglcontextrestored', () => { window.location.reload(); });
   window.addEventListener('resize', resize, { passive: true });
   resize();
-  return { render, resize, triggerImpact, resetEffects: graphicsEffects.reset, mode: 'webgl-3d', getQuality: () => ({ level: qualityLevel, scale: qualityScale }) };
+  function setCircuit(next) { circuit = next || null; }
+  return { render, resize, setCircuit, triggerImpact, resetEffects: graphicsEffects.reset, mode: 'webgl-3d', getQuality: () => ({ level: qualityLevel, scale: qualityScale }) };
 }

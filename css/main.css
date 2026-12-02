@@ -1479,3 +1479,15 @@ button,select,input{touch-action:manipulation}
 /* ===== V1.30.0 Advanced vehicle simulation ===== */
 .telemetry-systems strong[data-stage=warning]{color:#ffb84a}
 .telemetry-systems strong[data-stage=critical],.telemetry-systems strong[data-stage=failed]{color:#ff4b5c}
+
+/* Milestone 31: circuit selector */
+.circuit-picker{margin:0 0 4px}
+.circuit-info{display:flex;gap:10px;align-items:center;margin:0 0 12px;padding:8px 10px;border:1px solid #ffffff1f;border-radius:6px;background:#ffffff06}
+.circuit-info svg{flex:0 0 54px;width:54px;height:54px;background:#0000002e;border-radius:5px}
+.circuit-info polyline{stroke:#e8f1f7;stroke-width:4.5;stroke-linejoin:round;stroke-linecap:round}
+.circuit-info circle{fill:#df3039}
+.circuit-info div{min-width:0;display:grid;gap:2px}
+.circuit-info b{font:800 11px var(--display);letter-spacing:.04em;color:#f2f7fa}
+.circuit-info span{font:700 8px var(--mono);letter-spacing:.08em;color:#9fb4c2}
+.circuit-info small{font:8px/1.35 var(--mono);color:#8fa6b5;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+@media(max-height:560px){.circuit-info small{display:none}.circuit-info{padding:5px 8px;margin-bottom:6px}.circuit-info svg{flex-basis:36px;width:36px;height:36px}}

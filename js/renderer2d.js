@@ -1,4 +1,5 @@
-import { curveAt, elevationAt } from './track.js';
+import { curveAt as fujiCurve, elevationAt as fujiElevation } from './track.js';
+let curveAt = fujiCurve, elevationAt = fujiElevation, curveCircuitLap = 4563;
 const lerp = (a,b,t) => a + (b-a)*t;
 
 export function isForwardOpponent(relativeDistance) {
@@ -109,7 +110,7 @@ export function createRenderer(canvas) {
     const playerScreenX=width*.5+playerX*width*.29-Math.max(-2,Math.min(2,lateralVelocity))*2.8,playerY=height*.875+Math.sin(elapsed*.0085)*Math.min(3,speed/330*3);
     if(running&&offRoad&&Math.random()<.8)spawnParticles(playerScreenX,playerY,2,false);
     if(running&&(skid||Math.abs(driftAngle)>.12)){skidClock+=dt*speed*.02;if(skidClock>.9){spawnParticles(playerScreenX,playerY+8,1,false);skidClock=0;}}
-    ctx.save();ctx.translate(cameraShake,0);car(playerScreenX,playerY,Math.max(.68,Math.min(1.2,width/900))*(raceState==='finished'?1.12:1),playerColor,true,Math.max(-.7,Math.min(.7,driftAngle)),position*4563/2.6,speed);ctx.restore();
+    ctx.save();ctx.translate(cameraShake,0);car(playerScreenX,playerY,Math.max(.68,Math.min(1.2,width/900))*(raceState==='finished'?1.12:1),playerColor,true,Math.max(-.7,Math.min(.7,driftAngle)),position*(curveCircuitLap||4563)/2.6,speed);ctx.restore();
     drawParticles(dt);
     if(wetness>.02){ctx.save();ctx.strokeStyle='rgba(210,230,242,'+(wetness*.34)+')';ctx.lineWidth=1;for(let i=0;i<48;i++){const x=(i*97+elapsed*.145)%width,y=(i*53+elapsed*.39)%(height*.78);ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(x-4,y+13+wetness*10);ctx.stroke();}ctx.restore();}
     if(raceState==='finished'){const fade=Math.max(0,1-finishAge/3.5);ctx.fillStyle='rgba(255,255,255,'+(fade*.065)+')';ctx.fillRect(0,0,width,height);}
@@ -123,5 +124,6 @@ export function createRenderer(canvas) {
   resize();
   function triggerImpact(){impactFlash=1;spawnParticles(width*.5,height*.86,18,true);}
   function resetEffects(){particles=[];impactFlash=0;skidClock=0;}
-  return {render,resize,triggerImpact,resetEffects};
+  function setCircuit(c){curveCircuitLap=c?c.lapDistance:4563;curveAt=c?c.curveAt:fujiCurve;elevationAt=c?c.elevationAt:fujiElevation;}
+  return {render,resize,setCircuit,triggerImpact,resetEffects};
 }

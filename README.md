@@ -233,3 +233,15 @@ Hardening release on top of V1.30.5 (recovery point `bc7f238`). No new features,
 **Validation (exact results are in the commit message / final report).** 204 automated tests; reliability runs at 5/10/20/30 laps from 15 to 40 °C; natural browser races of 5, 10, 20 and 30 laps; a browser red-flag and restart test; 17-size layout gate; validator.
 
 **Known limitations.** The two marginal-cooling cars (fernandez, alvarez) are deterministic weak profiles; in extreme heat (36 °C and above) over 20+ laps they fail with engine failure every time, and one natural 30-lap race (in-game weather) retired both. Natural browser races ran on a virtual clock (20 fps simulation step) with a bot driving through the public input API; they are not real-time device performance tests.
+
+## V1.31.0 — Milestone 31: Advanced Track & Circuit Systems
+
+Baseline: V1.30.6 (`775f0f2`). Five selectable circuits — Fuji, Monaco, Silverstone, Spa-Francorchamps, Suzuka — driven by **one** data-driven engine (`js/circuits.js`). Fuji was migrated first and is proven bit-identical to V1.30.6 (`tests/fixtures/legacy-fuji-track.js`).
+
+- **Circuit data**: centerline curvature, elevation, width, grip, roughness, kerb height, boundary type (grass / gravel / wall), track limit, pit lane (entry/exit, length), grid spacing, sectors, environment, AI profile and a schematic map. Corners, straights and braking zones are derived from the same curvature the car drives.
+- **Data honesty**: lap lengths are verified (Fuji 4.563, Monaco 3.337, Silverstone 5.891, Spa 7.004, Suzuka 5.807 km). Corner counts, widths, pit-lane lengths and elevation are **estimates**, and every layout is an arcade reconstruction, not survey data. The UI marks estimates (`*`, `EST.`).
+- **Physics** consumes width, grip, roughness, slope, boundary (Monaco walls cause contact damage), run-off drag and kerb profile. Fuji's reference values are neutral.
+- **Track evolution** is per circuit, deterministic and bounded: rubber builds on the line, more in braking zones and corners, more with traffic; green → developing → rubbered-in; rain washes it off; red flag freezes it.
+- **AI** uses the same physics on every circuit; only the driving approach changes (corner pace, braking caution, overtake gap, elevation care, straight-line attack, smoothness).
+- **Track limits** use the circuit's limit with the M29 penalty monitor. **Environments** differ per circuit (surface colours, barriers, trees, stands, backdrop). Circuit selector on the start screen (also on mobile).
+- Service worker cache v45; `circuits.js` is in the PWA shell.

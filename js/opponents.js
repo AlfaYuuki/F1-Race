@@ -45,7 +45,11 @@ function reliabilityProfile(data) {
   const hash=[...String(data.id)].reduce((n,ch)=>n*31+ch.charCodeAt(0),7)>>>0;
   return {durability:.92+(data.skill||.5)*.16,coolingFault:hash%6===0?COOLING_FAULT:0,gearboxFactor:hash%7===1?GEARBOX_FRAGILE:1};
 }
-export function createOpponents(lapDistance=4563) {
+const AI_NEUTRAL={cornerPace:1,brakeCaution:1,overtakeGap:1,sideBySide:1,smoothness:1,elevationCare:.2,straightAttack:1};
+export function createOpponents(initialLapDistance=4563) {
+  let lapDistance=initialLapDistance,gridSpacing=8,circuit=null;
+  // Circuit data (M31): lap length, grid spacing and the circuit's driving profile. Fuji values reproduce V1.30.6 exactly.
+  function setCircuit(next){if(!next||!Number.isFinite(next.lapDistance))return;circuit=next;lapDistance=next.lapDistance;gridSpacing=Number(next.grid?.spacing)||8;}
   let selectedGridPosition=10;
   let pendingRetirements=[],pendingPenalties=[],mechanical=[];
   const drivers=DRIVER_DATA.map(data=>({
@@ -191,6 +195,7 @@ export function createOpponents(lapDistance=4563) {
         (sameRival ? .25 : 0)+(driver.fuel<20?.1:0),0,1);
       let targetLane=driver.lane+getDefensiveLaneOffset(driver.personality);
       let draftBonus=0;
+      const ai0=circuit?.ai||AI_NEUTRAL;
       driver.defending=false;
       const threat=!neutralised?traffic.find(car=>car.distance<driver.distance&&
         driver.distance-car.distance<18&&Math.abs((car.currentLane??0)-driver.currentLane)<.45):null;
@@ -200,13 +205,13 @@ export function createOpponents(lapDistance=4563) {
         if(laneIsClear(driver,traffic,defendLane,18))targetLane=defendLane;
       }
       if(ahead&&ahead.gap<22&&!neutralised) {
-        const canAttack=shouldAttemptOvertake(driver.personality,ahead.gap);
+        const canAttack=shouldAttemptOvertake(driver.personality,ahead.gap/(ai0.overtakeGap||1));
         if(canAttack) {
           const passingLane=choosePassingLane(driver,ahead,traffic);
           if(passingLane!==null) {
             targetLane=passingLane;
             driver.overtakeTargetId=ahead.id;
-          } else draftBonus=Math.max(0,3.5*(1-ahead.gap/55));
+          } else draftBonus=Math.max(0,3.5*(1-ahead.gap/55))*(ai0.straightAttack||1);
         } else if(ahead.gap<14)draftBonus=Math.max(0,2.5*(1-ahead.gap/14));
       }
       driver.targetLane=clamp(targetLane,-.76,.76);
@@ -219,7 +224,12 @@ export function createOpponents(lapDistance=4563) {
       const surfacePenalty=Math.max(0,1-(Number(surface.grip)||1))*34;
       const wetPenalty=(weather.rain||0)*(driver.compound==='INTER'?5:32*(1-driver.personality.wetSkill*.35));
       const fx=driver.fx||driver.vehicle.effects(0);
-      const cornerPenalty=curve*(15+(1-driver.skill)*27)*(1.08-driver.personality.consistency*.12)*(1+(1-fx.brake)*1.5);
+      // Circuit-aware behaviour: same physics for everyone, only the driving *approach* changes (no artificial grip).
+      const ai=circuit?.ai||AI_NEUTRAL;
+      const grad=circuit?Math.abs(circuit.gradientAt(progress)):0;
+      const elevCare=Math.max(0,(ai.elevationCare??.2)-.2)*grad*160;       // elevation-aware drivers lift for crests/compressions
+      const smooth=(ai.smoothness??1)>1?1-Math.min(.15,((ai.smoothness)-1)*.35)*Math.min(1,curve):1; // linked corners: smoother, less scrub
+      const cornerPenalty=curve*(15+(1-driver.skill)*27)*(1.08-driver.personality.consistency*.12)*(1+(1-fx.brake)*1.5)/(ai.cornerPace||1)*smooth*(1+(ai.brakeCaution-1||0)*.25)+elevCare;
       const wearPenalty=driver.tireWear*.13;
       const pressurePenalty=driver.pressure*(1-driver.personality.consistency)*2.2;
       const safePace=cap;
@@ -303,7 +313,7 @@ export function createOpponents(lapDistance=4563) {
     let index=0;
     for(let slot=1;slot<=20;slot++) {
       if(slot===selectedGridPosition)continue;
-      const d=order[index++];d.gridPosition=slot;d.distance=(selectedGridPosition-slot)*8;d.speed=0;
+      const d=order[index++];d.gridPosition=slot;d.distance=(selectedGridPosition-slot)*gridSpacing;d.speed=0;
       d.currentLane=slot%2?-.42:.42;d.targetLane=d.currentLane;
       d.launchTimer=.16+(1-d.skill)*.62;d.overtakes=0;d.overtakeTargetId=null;
       d.fuel=100;d.tireWear=0;d.compound='MEDIUM';d.pitTimer=0;d.pitStops=0;
@@ -358,7 +368,7 @@ export function createOpponents(lapDistance=4563) {
   // Is a stopped (not yet recovered) car still blocking the track?
   function blockingCar() { return drivers.find(d=>d.retired&&!d.parked&&d.retireSeverity>=2)||null; }
   // Red-flag restart: cars re-form on the grid in running order behind the leader.
-  function formUpGrid(playerDistance,spacing=8) {
+  function formUpGrid(playerDistance,spacing=gridSpacing) {
     const field=getStandings(playerDistance).filter(c=>c.isPlayer||!drivers.find(d=>d.id===c.id)?.retired);
     const leader=field[0].distance;let playerNew=playerDistance;
     field.forEach((car,i)=>{
@@ -368,5 +378,5 @@ export function createOpponents(lapDistance=4563) {
     });
     return {playerDistance:playerNew,gridSlot:field.findIndex(c=>c.isPlayer)+1};
   }
-  return {drivers,applyDamage,update,getStandings,reset,drainRetirements,drainMechanical,drainPenalties,awardDriveThrough,startFormation,formationStep,finishFormation,blockingCar,formUpGrid};
+  return {drivers,setCircuit,getCircuit:()=>circuit,applyDamage,update,getStandings,reset,drainRetirements,drainMechanical,drainPenalties,awardDriveThrough,startFormation,formationStep,finishFormation,blockingCar,formUpGrid};
 }

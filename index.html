@@ -11,19 +11,19 @@
   <link rel="icon" type="image/png" href="assets/favicon.png">
   <link rel="apple-touch-icon" type="image/png" href="assets/icon.png">
   <link rel="manifest" href="manifest.webmanifest">
-  <meta name="description" content="The F1 Race — a full-screen Fuji Circuit arcade racing experience.">
-  <title>The F1 Race — Fuji Circuit</title>
+  <meta name="description" content="The F1 Race — a full-screen arcade racing experience on five circuits: Fuji, Monaco, Silverstone, Spa and Suzuka.">
+  <title>The F1 Race</title>
   <link rel="stylesheet" href="css/main.css">
 </head>
 <body>
 <main class="race-game" aria-label="The F1 Race">
-  <canvas id="race-canvas" aria-label="Full-screen Fuji circuit racing game"></canvas>
+  <canvas id="race-canvas" aria-label="Full-screen circuit racing game"></canvas>
   <div class="vignette" aria-hidden="true"></div>
   <header class="race-topbar">
     <a class="brand" href="#" aria-label="The F1 Race home"><span class="brand-mark">F1</span><span>THE <b>F1 RACE</b></span></a>
     <div class="track-name"><i></i> FUJI SPEEDWAY <span>·</span> JAPAN</div>
     <div class="top-actions">
-      <span class="game-version" aria-label="Version 1.30.6: major version 1, milestone 30, sub-milestone 6" title="Major version · Milestone · Sub-milestone">V1.30.6</span>
+      <span class="game-version" aria-label="Version 1.31.0: major version 1, milestone 31, sub-milestone 0" title="Major version · Milestone · Sub-milestone">V1.31.0</span>
       <button id="install-button" class="icon-button install-button" type="button" aria-label="Install The F1 Race" title="Install The F1 Race" hidden>↓</button>
       <button id="controls-button" class="icon-button" type="button" aria-label="Change controls (Android / Windows)" title="Change controls">🎮</button>
       <button id="audio-button" class="icon-button" type="button" aria-label="Toggle engine audio" title="Toggle engine audio">♫</button>
@@ -119,10 +119,16 @@
 
   <section class="start-screen" id="start-screen">
     <div class="start-card">
-      <p class="eyebrow">JAPAN · SHIZUOKA PREFECTURE</p>
+      <p class="eyebrow" id="circuit-eyebrow">JAPAN · SHIZUOKA PREFECTURE</p>
       <h1>CHASE THE<br><em>HORIZON.</em></h1>
       <p>Choose your race distance. Nineteen rivals. One mountain in your mirrors.</p>
-      <div class="start-meta"><span id="race-distance-meta">228.15 KM <small>RACE DISTANCE</small></span><span>16 <small>CORNERS</small></span><span>20 <small>DRIVERS</small></span></div>
+      <div class="start-meta"><span id="race-distance-meta">228.15 KM <small>RACE DISTANCE</small></span><span id="corners-meta">16 <small>CORNERS</small></span><span>20 <small>DRIVERS</small></span></div>
+      <div class="circuit-picker" id="circuit-picker">
+        <label class="grid-choice" for="circuit-select">CIRCUIT
+          <select id="circuit-select" aria-label="Choose circuit"></select>
+        </label>
+        <div class="circuit-info" id="circuit-info" aria-live="polite"><svg id="circuit-map" viewBox="0 0 100 100" role="img" aria-label="Circuit map"><polyline id="circuit-map-line" points="" fill="none"/><circle id="circuit-map-start" r="3.2"/></svg><div><b id="circuit-name"></b><span id="circuit-facts"></span><small id="circuit-note"></small></div></div>
+      </div>
       <div class="race-setup-choices">
       <label class="grid-choice" for="grid-position">YOUR STARTING GRID
         <select id="grid-position" aria-label="Choose starting grid position"><option value="1" >P01</option><option value="2" >P02</option><option value="3" >P03</option><option value="4" >P04</option><option value="5" >P05</option><option value="6" >P06</option><option value="7" >P07</option><option value="8" >P08</option><option value="9" >P09</option><option value="10" selected>P10</option><option value="11" >P11</option><option value="12" >P12</option><option value="13" >P13</option><option value="14" >P14</option><option value="15" >P15</option><option value="16" >P16</option><option value="17" >P17</option><option value="18" >P18</option><option value="19" >P19</option><option value="20" >P20</option></select>

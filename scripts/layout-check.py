@@ -64,11 +64,27 @@ async def run(only=None,shots=True):
             await page.locator('#platform-android' if mobile else '#platform-windows').click()
             await page.wait_for_timeout(200)
             if shots: await page.screenshot(path=f'{OUT}/{w}x{h}-{platform}-start.png')
+            # M31: the circuit selector must be visible, reachable and usable on the start screen at every size.
+            CIRCUITS=['fuji','monaco','silverstone','spa','suzuka']
+            circuit=CIRCUITS[SIZES.index((w,h,platform))%5]
+            sel=await page.evaluate('''()=>{const e=document.querySelector('#circuit-select');if(!e)return null;
+              const r=e.getBoundingClientRect(),s=getComputedStyle(e);
+              return {x:r.x,y:r.y,w:r.width,h:r.height,vis:s.visibility!=='hidden'&&s.display!=='none'&&r.width>0,opts:e.options.length,map:!!document.querySelector('#circuit-map-line').getAttribute('points')}}''')
+            start_problems=[]
+            if sel is None: start_problems.append('missing circuit selector')
+            else:
+                if not sel['vis']: start_problems.append('circuit selector not visible')
+                if sel['opts']!=5: start_problems.append(f'circuit selector has {sel["opts"]} options, expected 5')
+                if not sel['map']: start_problems.append('circuit map is empty')
+                if sel['x']<-0.5 or sel['x']+sel['w']>w+0.5: start_problems.append('circuit selector offscreen horizontally')
+                await page.locator('#circuit-select').scroll_into_view_if_needed()
+                await page.locator('#circuit-select').select_option(circuit)
+                await page.locator('#start-button').scroll_into_view_if_needed()
             await page.locator('#start-button').click()
             await page.wait_for_timeout(5000)
             keys=BASE+(TOUCH if mobile else [])
             rects=await page.evaluate(JS,keys)
-            problems=[]
+            problems=list(start_problems)
             visible={key:value for key,value in rects.items() if not key.startswith('__') and value and value['vis']}
             for key,value in rects.items():
                 if key.startswith('__'): continue
@@ -96,7 +112,7 @@ async def run(only=None,shots=True):
             if scroll: problems.append('page scrolls')
             if errors: problems.append('js errors '+str(errors))
             if shots: await page.screenshot(path=f'{OUT}/{w}x{h}-{platform}-race.png')
-            label=f'{w}x{h} {platform}'
+            label=f'{w}x{h} {platform} [{circuit}]'
             print(label+': '+('OK' if not problems else 'PROBLEMS'))
             for problem in problems: print('   ',problem)
             bad+=len(problems)

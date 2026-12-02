@@ -7,7 +7,7 @@ import { createDataManager } from './data-manager.js';
 import { createRaceEngineer } from './race-engineer.js';
 import { createRaceWeekend } from './race-weekend.js';
 import { createCareer } from './career.js';
-import { LAP_DISTANCE, TOTAL_LAPS, normalizeRaceLaps } from './track.js';
+import { TOTAL_LAPS, normalizeRaceLaps, getCircuit, listCircuits, isCircuitId, DEFAULT_CIRCUIT } from './track.js';
 import { PLATFORMS, detectPlatform, loadSettings, saveSetting, controlHint } from './platform.js';
 import { formatGap } from './timing.js';
 
@@ -22,12 +22,43 @@ const audioButton = document.querySelector('#audio-button');
 const gridPositionSelect = document.querySelector('#grid-position');
 const quickRaceLapsSelect = document.querySelector('#quick-race-laps');
 const raceDistanceMeta = document.querySelector('#race-distance-meta');
+// Circuit selector (M31). The selected circuit id is remembered per device; storage may be unavailable.
+const circuitSelect = document.querySelector('#circuit-select');
+let selectedCircuitId = DEFAULT_CIRCUIT;
+try { const saved = localStorage.getItem('f1race.circuit'); if (isCircuitId(saved)) selectedCircuitId = saved; } catch { /* storage unavailable */ }
+for (const c of listCircuits()) circuitSelect.add(new Option(`${c.name.toUpperCase()} · ${c.country.toUpperCase()}`, c.id));
+function circuitLengthLabel(c) { return `${(c.lapDistance / 1000).toFixed(3)} KM${c.official.lengthVerified ? '' : ' (EST.)'}`; }
 function updateQuickRaceDistance() {
+  const c = getCircuit(selectedCircuitId);
   const laps = normalizeRaceLaps(quickRaceLapsSelect.value, 10);
-  raceDistanceMeta.innerHTML = `${(LAP_DISTANCE * laps / 1000).toFixed(2)} KM <small>RACE DISTANCE</small>`;
+  raceDistanceMeta.innerHTML = `${(c.lapDistance * laps / 1000).toFixed(2)} KM <small>RACE DISTANCE</small>`;
 }
-updateQuickRaceDistance();
-quickRaceLapsSelect.addEventListener('change', updateQuickRaceDistance);
+function applyCircuitUi() {
+  const c = getCircuit(selectedCircuitId);
+  circuitSelect.value = c.id;
+  document.title = `The F1 Race — ${c.name}`;
+  document.querySelector('#race-canvas')?.setAttribute('aria-label', `Full-screen ${c.name} racing game`);
+  const trackName = document.querySelector('.track-name');
+  if (trackName) trackName.innerHTML = `<i></i> ${c.short.toUpperCase()} <span>·</span> ${c.country.toUpperCase()}`;
+  document.querySelector('#circuit-eyebrow').textContent = `${c.country.toUpperCase()} · ${c.location.toUpperCase()}`;
+  document.querySelector('#corners-meta').innerHTML = `${c.official.corners}${c.official.cornersVerified ? '' : '*'} <small>CORNERS</small>`;
+  document.querySelector('#circuit-name').textContent = c.name.toUpperCase();
+  document.querySelector('#circuit-facts').textContent = `${circuitLengthLabel(c)} · ${c.direction.toUpperCase()} · ${c.straights.length} STRAIGHTS · ${c.track.boundary.toUpperCase()}`;
+  document.querySelector('#circuit-note').textContent = `${c.blurb} ${c.recommended.note}`;
+  document.querySelector('#circuit-map-line').setAttribute('points', c.map.map(([x, y]) => `${x},${y}`).join(' ') + ` ${c.map[0][0]},${c.map[0][1]}`);
+  const sp = c.mapPointAt(0), dot = document.querySelector('#circuit-map-start');
+  dot.setAttribute('cx', sp[0]); dot.setAttribute('cy', sp[1]);
+  const msg = document.querySelector('#race-message');
+  if (msg && startScreen && !startScreen.classList.contains('hidden')) msg.innerHTML = `${c.name.toUpperCase()} <span>—</span> ${normalizeRaceLaps(quickRaceLapsSelect.value, 10)} LAP GRAND PRIX`;
+  updateQuickRaceDistance();
+  if (typeof game !== 'undefined' && !game.isRunning?.()) game.setCircuit?.(c.id);   // menu backdrop previews the chosen circuit
+}
+circuitSelect.addEventListener('change', () => {
+  selectedCircuitId = isCircuitId(circuitSelect.value) ? circuitSelect.value : DEFAULT_CIRCUIT;
+  try { localStorage.setItem('f1race.circuit', selectedCircuitId); } catch { /* ignore */ }
+  applyCircuitUi();
+});
+quickRaceLapsSelect.addEventListener('change', applyCircuitUi);
 const FORECAST_LABELS = { dry:'DRY', cloudy:'CLOUDY', lightRain:'LIGHT RAIN', heavyRain:'HEAVY RAIN' };
 const audio = createEngineAudio();
 const championship = createChampionship();
@@ -386,6 +417,7 @@ const game = createGame(canvas, {
         renderChampionshipSummary();
       }
       startScreen.classList.remove('hidden');
+      applyCircuitUi();
       startButton.textContent = 'QUICK RACE ↗';
       championshipButton.classList.remove('hidden');
     }
@@ -401,7 +433,7 @@ const game = createGame(canvas, {
               state,
               distance:driver.distance,
               aheadDistance:ahead?.distance,
-              lapDistance:LAP_DISTANCE
+              lapDistance:getCircuit(selectedCircuitId).lapDistance
             });
           return `<li class="${driver.isPlayer || driver.id === 'player' ? 'player-row' : ''}"><span class="rank">${String(index + 1).padStart(2, '0')}</span><i style="--driver-color:${driver.color}"></i><span>${escapeHtml(driver.name)}</span><b>${gapLabel}</b></li>`;
         }).join('');
@@ -516,7 +548,7 @@ document.querySelector('#weekend-session-buttons').addEventListener('click', eve
   gridPositionSelect.value = String(config.gridPosition);
   startScreen.classList.add('hidden');
   document.querySelector('#race-message').textContent = `ROUND ${weekend.getState().round} · ${config.label}`;
-  game.start(config.gridPosition, { ...config, type:config.id });
+  game.start(config.gridPosition, { ...config, type:config.id, circuit:selectedCircuitId });
 });
 document.querySelector('#weekend-new').addEventListener('click', () => {
   weekend.startNewWeekend();
@@ -530,7 +562,7 @@ startButton.addEventListener('click', () => {
   finishedSessionType = null;
   startScreen.classList.add('hidden');
   game.setCarConfig(garage.getCar());
-  game.start(Number(gridPositionSelect.value), { type:'race', laps:normalizeRaceLaps(quickRaceLapsSelect.value, 10) });
+  game.start(Number(gridPositionSelect.value), { type:'race', laps:normalizeRaceLaps(quickRaceLapsSelect.value, 10), circuit:selectedCircuitId });
 });
 championshipButton.addEventListener('click', () => {
   careerModeActive = false;
@@ -543,8 +575,9 @@ championshipButton.addEventListener('click', () => {
   game.setCarConfig(garage.getCar());
   renderChampionshipSummary();
   document.querySelector('#race-message').textContent = `CHAMPIONSHIP ROUND ${season.round + 1} OF ${championship.rounds}`;
-  game.start(Number(gridPositionSelect.value), { type:'race', laps:TOTAL_LAPS });
+  game.start(Number(gridPositionSelect.value), { type:'race', laps:TOTAL_LAPS, circuit:selectedCircuitId });
 });
+applyCircuitUi();
 audioButton.addEventListener('click', () => {
   const enabled = audio.toggle();
   audioButton.classList.toggle('muted', !enabled);
