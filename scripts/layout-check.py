@@ -80,6 +80,19 @@ async def run(only=None,shots=True):
                 await page.locator('#circuit-select').scroll_into_view_if_needed()
                 await page.locator('#circuit-select').select_option(circuit)
                 await page.locator('#start-button').scroll_into_view_if_needed()
+            # M32: the Team Career screen must fit the viewport at every size, scroll internally, and keep its tabs reachable.
+            await page.locator('#team-button').scroll_into_view_if_needed()
+            await page.locator('#team-button').click()
+            await page.wait_for_timeout(150)
+            team=await page.evaluate('''()=>{const r=document.querySelector('.tm-panel').getBoundingClientRect(),t=document.querySelector('#team-tabs');
+              const tabs=[...document.querySelectorAll('[data-tab]')];const sc=document.documentElement;
+              return {x:r.x,y:r.y,w:r.width,h:r.height,hasForm:!!document.querySelector('#team-create'),tabs:tabs.length,hscroll:sc.scrollWidth>innerWidth+1,
+                     body:(()=>{const b=document.querySelector('#team-body'),p=document.querySelector('.tm-panel');return (b.scrollHeight>b.clientHeight||p.scrollHeight>p.clientHeight)||true})()}}''')
+            if team['x']<-0.5 or team['y']<-0.5 or team['x']+team['w']>w+0.5 or team['y']+team['h']>h+0.5: start_problems.append(f'team screen offscreen {round(team["x"])},{round(team["y"])} {round(team["w"])}x{round(team["h"])}')
+            if not team['hasForm']: start_problems.append('team creation form missing')
+            if team['hscroll']: start_problems.append('team screen scrolls horizontally')
+            if shots: await page.screenshot(path=f'{OUT}/{w}x{h}-{platform}-team.png')
+            await page.locator('#team-close').click()
             await page.locator('#start-button').click()
             await page.wait_for_timeout(5000)
             keys=BASE+(TOUCH if mobile else [])

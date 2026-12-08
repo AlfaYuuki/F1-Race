@@ -1,6 +1,7 @@
 import { SLOPE_GAIN } from './circuits.js';
 import { createVehicle, stepBrakeTemp, PIT_GEARBOX_RECOVERY, FUEL_BURN, COMPOUND_WEAR } from './vehicle.js';
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+export const RD_NEUTRAL = Object.freeze({ weight: 1, drag: 1, fuelBurn: 1, brakeHeat: 1, downforce: 1, hsStability: 0, tyreWear: 1, kerb: 1, handling: 1, engineHeat: 1, brakeWear: 1, damageTaken: 1, pitService: 1 });
 // Calibrated against the sampled Fuji layout: a full tank supports one 12.5-lap stint.
 const FUEL_BURN_BASE = FUEL_BURN.base;
 const FUEL_BURN_SPEED = FUEL_BURN.speed;
@@ -60,12 +61,14 @@ export function createPhysics() {
     driftAngle: 0, driftTime: 0, driftScore: 0, driftChain: 0, driftTotal: 0, driftBest: 0, driftIdle: 0, spinTimer: 0, driftBanked: 0, spinEvent: 0,
     telemetry: { throttle:0, brake:0, steering:0, lateralG:0, longitudinalG:0, grip:100, fuelFlow:0 },
     carConfig: { stats: { power:1, grip:1, braking:1, durability:1 }, setup: { aero:50, suspension:50, brakeBias:56, differential:50 } },
-    setCarConfig(config) { if (config?.stats) this.carConfig = config; },
+    setCarConfig(config) { if (config?.stats) this.carConfig = config.rd ? { ...config, rd: { ...RD_NEUTRAL, ...config.rd } } : config; },
     update(dt, input, curve, steerAxis = 0, options = {}) {
       const previousSpeed = this.speed;
       const previousFuel = this.fuel;
       const accelerating = input.has('accelerate'), braking = input.has('brake');
       const stats = this.carConfig.stats;
+      // Team R&D (M32): per-car modifiers, each wired to a distinct part of the simulation. Absent => neutral (Quick Race unchanged).
+      const rd = this.carConfig.rd || RD_NEUTRAL;
       // Mechanical condition (engine heat/wear, brake pads, gearbox, weight transfer, aero damage) shapes the drive.
       const fx = this.vehicleEffects || this.vehicle.effects(this.damage, this.carConfig.setup?.aero ?? 50);
       const weatherGrip = clamp(Number(options.weatherGrip) || 1, .5, 1.05);
@@ -85,13 +88,13 @@ export function createPhysics() {
       const roughExcess = clamp(cnum(circ?.roughness, .25) - .25, -.25, .75);           // 0 at Fuji's .25
       const widthScale = clamp(cnum(circ?.widthScale, 1), .7, 1.8);                        // >1: narrow road, lanes are tighter
       const runoffDrag = clamp(cnum(circ?.runoffDrag, 1), .8, 2.5);
-      const kerbLoss = Math.max(0, cnum(circ?.kerbHeight, .5) - .5) * .12;               // 0 at Fuji's .5
+      const kerbLoss = Math.max(0, cnum(circ?.kerbHeight, .5) - .5) * .12 * rd.kerb;               // 0 at Fuji's .5
       const walled = circ?.boundary === 'wall';
       const offAt = walled ? .985 : .88;
       const slopeAccel = clamp(cnum(circ?.slope, 0), -.2, .2) * 9.81 * 3.6 * SLOPE_GAIN; // km/h per second along the gradient
       this.draft = draft;
       // A lighter car (fuel burnt off) accelerates and stops harder; 1.0 at a full tank.
-      const lightness = 1 + (100 - this.fuel) / 100 * .05;
+      const lightness = (1 + (100 - this.fuel) / 100 * .05) * rd.weight;
       // Traction: at low speed a car on cold/worn tyres or grass cannot put all its power down.
       const tractionGrip = clamp(this.lastGrip ?? 1, 0, 1.2);
       const tractionLimit = clamp(tractionGrip * fx.rearGrip / .95, .55, 1);
@@ -100,17 +103,17 @@ export function createPhysics() {
       const throttle = accelerating ? (this.fuel > 0 ? 118 * stats.power : 24) * Math.max(.18, speedFactor) * lightness * (1 - this.wheelspin) * fx.power : 0;
       // Higher wing settings add drag, slipstream removes up to 18% of it.
       const aeroDrag = (1 + (aeroSetup - 50) / 50 * .12) * fx.dragMult;
-      const drag = (7 + this.speed * .105) * aeroDrag * (1 - .18 * draft);
+      const drag = (7 + this.speed * .105) * aeroDrag * rd.drag * (1 - .18 * draft);
       const suspended = !!options.mechanicalFrozen; // red flag / restart: the race clock, consumables and thermals are frozen
       const brakeForce = braking ? 245 * stats.braking * brakeFade(this.brakeTemp) * lightness * fx.brake : 0;
       this.speed = clamp(this.speed + (throttle - drag - brakeForce - slopeAccel) * dt, 0, maxSpeed);
       const airflow = clamp(this.speed / 330, 0, 1);
-      if (!suspended) this.brakeTemp = stepBrakeTemp(this.brakeTemp, previousSpeed, this.speed, braking, dt, fx.brakeHeatMult);
+      if (!suspended) this.brakeTemp = stepBrakeTemp(this.brakeTemp, previousSpeed, this.speed, braking, dt, fx.brakeHeatMult * rd.brakeHeat);
       if (!suspended && this.fuel > 0 && this.speed > 2) {
-        this.fuel = Math.max(0, this.fuel - (FUEL_BURN_BASE + this.speed / 330 * FUEL_BURN_SPEED) * dt);
+        this.fuel = Math.max(0, this.fuel - (FUEL_BURN_BASE + this.speed / 330 * FUEL_BURN_SPEED) * rd.fuelBurn * dt);
       }
       const thermal = tyreTempEffects(this.compound, this.tyreTemp);
-      if (!suspended && this.speed > 35) this.tireWear = Math.min(100, this.tireWear + COMPOUNDS[this.compound].wear * dt * weatherWear * thermal.wear * (1 + Math.abs(this.driftAngle) * 1.6) * (this.offRoad ? 1.8 : 1));
+      if (!suspended && this.speed > 35) this.tireWear = Math.min(100, this.tireWear + COMPOUNDS[this.compound].wear * dt * weatherWear * thermal.wear * rd.tyreWear * (1 + Math.abs(this.driftAngle) * 1.6) * (this.offRoad ? 1.8 : 1));
       const digital = (input.has('right') ? 1 : 0) - (input.has('left') ? 1 : 0);
       const steer = clamp(digital + (Number.isFinite(steerAxis) ? steerAxis : 0), -1, 1);
       const velocityRatio = this.speed / 330;
@@ -118,7 +121,7 @@ export function createPhysics() {
       const suspensionGrip = .94 + (this.carConfig.setup?.suspension ?? 50) / 800;
       // Downforce rises with the square of speed (scaled by wing setup) and is lost in dirty air.
       this.downforce = clamp((aeroSetup / 50) * airflow * airflow * (1 - .6 * draft) * fx.downforceMult, 0, 1.6);
-      const downforceGrip = 1 + this.downforce * .10;
+      const downforceGrip = 1 + this.downforce * .10 * rd.downforce + rd.hsStability * clamp((this.speed - 180) / 150, 0, 1);
       const tyreGrip = thermal.grip * downforceGrip * COMPOUNDS[this.compound].grip * (1 - this.tireWear / 100 * .62) * stats.grip * setupGrip * suspensionGrip * weatherGrip * trackGrip * circuitGrip * (1 - Math.max(0, roughExcess) * .05);
       const damageGrip = 1 - this.damage / 100 * .42;
       const onKerb = Math.abs(this.playerX) > .8 && Math.abs(this.playerX) < offAt;
@@ -133,7 +136,7 @@ export function createPhysics() {
       this.lateralVelocity -= curve * velocityRatio * .28 * dt;
       this.updateDrift(dt, steer, grip, braking, accelerating, curve, velocityRatio);
       // Surface roughness shakes the car sideways a little (deterministic, speed dependent); neutral at Fuji's roughness.
-      if (roughExcess > 0 && this.speed > 20) this.lateralVelocity += (Math.sin(this.distance * .53) + Math.sin(this.distance * 1.31)) * roughExcess * .05 * velocityRatio * dt * 10;
+      if (roughExcess > 0 && this.speed > 20) this.lateralVelocity += (Math.sin(this.distance * .53) + Math.sin(this.distance * 1.31)) * roughExcess * .05 * velocityRatio * dt * 10 * rd.handling;
       this.playerX += this.lateralVelocity * dt * (1.4 + velocityRatio * 1.2) * widthScale;
       this.offRoad = Math.abs(this.playerX) > offAt;
       if (walled) {
@@ -174,12 +177,18 @@ export function createPhysics() {
       const gearProgress = (this.speed - (this.gear - 1) * 42) / 42;
       this.rpm = Math.round(Math.max(850, Math.min(12000, 900 + gearProgress * 9300 + (accelerating ? 650 : 0))));
       // A suspended race (red flag / restart) freezes mechanical wear and failure progression.
+      const vs0 = this.vehicle.state, temp0 = vs0.engineTemp, brakeWear0 = vs0.brakeWear;
       if (!options.mechanicalFrozen) this.vehicleEffects = this.vehicle.step({
         dt, speed: this.speed, throttle: accelerating, braking, rpm: this.rpm, gear: this.gear,
         longG: longitudinalG, lateralG, steer, offRoad: this.offRoad, draft,
         damage: this.damage, suspension: this.carConfig.setup?.suspension ?? 50, brakeTemp: this.brakeTemp,
-        ambient: options.ambient, scale: options.vehicleWearScale
+        ambient: rd.engineHeat !== 1 && Number.isFinite(Number(options.ambient)) ? Number(options.ambient) + (rd.engineHeat - 1) * 60 : options.ambient, scale: options.vehicleWearScale
       });
+      if (this.carConfig.rd && !options.mechanicalFrozen) {
+        // Cooling and brake-reliability development scale the thermal rise / pad wear the vehicle model just produced.
+        const vs1 = this.vehicle.state;
+        if (rd.brakeWear !== 1 && vs1.brakeWear > brakeWear0) vs1.brakeWear = brakeWear0 + (vs1.brakeWear - brakeWear0) * rd.brakeWear;
+      }
     },
     updateDrift(dt, steer, grip, braking, accelerating, curve, velocityRatio) {
       const diff = this.carConfig.setup?.differential ?? 50;
@@ -238,7 +247,7 @@ export function createPhysics() {
       this.speed = Math.max(35, this.speed - 48 * force);
       this.lateralVelocity += direction * .7 * force;
       this.playerX = clamp(this.playerX + direction * .09 * force, -1.25, 1.25);
-      this.damage = Math.min(100, this.damage + 8 * force / Math.max(.5, this.carConfig.stats.durability));
+      this.damage = Math.min(100, this.damage + 8 * force * (this.carConfig.rd?.damageTaken ?? 1) / Math.max(.5, this.carConfig.stats.durability));
       this.rpm = Math.max(900, this.rpm - 1800 * force);
     },
     applyPitService(compound, fuelTarget, repair = true) {

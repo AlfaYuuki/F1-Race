@@ -1,7 +1,7 @@
 import { createVehicle, gearForSpeed, rpmForSpeed, stepBrakeTemp, speedLimitRatio, PIT_GEARBOX_RECOVERY, fuelBurnRate, COMPOUND_WEAR, FAILURE } from './vehicle.js';
 import { getDriverPersonality, calculatePersonalityPace, calculateTyreWearMultiplier, shouldAttemptOvertake, getDefensiveLaneOffset } from './ai-personalities.js';
 
-const DRIVER_DATA = [
+export const DRIVER_DATA = [
   { id:'sato', name:'K. SATO', color:'#45a5e8', pace:246, skill:.94, aggression:.82, lane:-.48 },
   { id:'tanaka', name:'M. TANAKA', color:'#f1bd4b', pace:238, skill:.87, aggression:.68, lane:.48 },
   { id:'mori', name:'L. MORI', color:'#9b79df', pace:252, skill:.97, aggression:.76, lane:-.12 },
@@ -378,5 +378,17 @@ export function createOpponents(initialLapDistance=4563) {
     });
     return {playerDistance:playerNew,gridSlot:field.findIndex(c=>c.isPlayer)+1};
   }
-  return {drivers,setCircuit,getCircuit:()=>circuit,applyDamage,update,getStandings,reset,drainRetirements,drainMechanical,drainPenalties,awardDriveThrough,startFormation,formationStep,finishFormation,blockingCar,formUpGrid};
+  // Team Career (M32): a roster maps AI slot ids to the real driver/team standing in that slot. Pace comes from the team's car
+  // (computed by the same R&D model the player's car uses) plus the driver's attributes; nothing bypasses the shared physics model.
+  const baseline=new Map(DRIVER_DATA.map(d=>[d.id,{...d,personality:getDriverPersonality(d.id)}]));
+  function setRoster(entries){
+    for(const d of drivers){
+      const base=baseline.get(d.id),e=entries?.[d.id];
+      const src=e?{...base,...e.data,personality:Object.freeze({...base.personality,...(e.personality||{})})}:base;
+      d.name=src.name;d.color=src.color;d.pace=src.pace;d.skill=src.skill;d.aggression=src.aggression;d.personality=src.personality;
+      d.teamId=e?.teamId??null;d.teamName=e?.teamName??null;d.driverRef=e?.driverRef??null;
+      d.vehicle=createVehicle(reliabilityProfile(d));
+    }
+  }
+  return {drivers,setRoster,setCircuit,getCircuit:()=>circuit,applyDamage,update,getStandings,reset,drainRetirements,drainMechanical,drainPenalties,awardDriveThrough,startFormation,formationStep,finishFormation,blockingCar,formUpGrid};
 }

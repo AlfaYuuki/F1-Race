@@ -19,7 +19,7 @@ if (missingMenuControls.length) throw new Error(`Required menu controls are miss
 if (!declared.has('quick-race-laps') || !main.includes('quickRaceLapsSelect')) throw new Error('Quick Race lap selector is missing or not wired.');
 for (let lap = 1; lap <= 10; lap++) if (!html.includes('value="' + lap + '"')) throw new Error('Quick Race lap selector is missing option ' + lap + '.');
 
-const modules = ['race-control.js','regulations.js','vehicle.js','graphics-effects.js','track-evolution.js','collision.js','race-start.js','main.js','game.js','renderer.js','renderer2d.js','physics.js','track.js','circuits.js','opponents.js','controls.js','platform.js','audio.js','championship.js','garage.js','weather.js','data-manager.js','race-engineer.js','ai-personalities.js','race-weekend.js','career.js','pit-strategy.js','timing.js'];
+const modules = ['race-control.js','regulations.js','vehicle.js','graphics-effects.js','track-evolution.js','collision.js','race-start.js','main.js','game.js','renderer.js','renderer2d.js','physics.js','track.js','circuits.js','team-data.js','team-management.js','team-ui.js','opponents.js','controls.js','platform.js','audio.js','championship.js','garage.js','weather.js','data-manager.js','race-engineer.js','ai-personalities.js','race-weekend.js','career.js','pit-strategy.js','timing.js'];
 for (const file of modules) {
   const path = resolve(root, 'js', file);
   await access(path);
@@ -28,13 +28,15 @@ for (const file of modules) {
     if (match[1].startsWith('.')) await access(resolve(dirname(path), match[1]));
   }
 }
-if (!html.includes('V1.31.0') || !html.includes('major version 1, milestone 31, sub-milestone 0')) throw new Error('In-game semantic version label is missing or invalid.');
+if (!html.includes('V1.32.0') || !html.includes('major version 1, milestone 32, sub-milestone 0')) throw new Error('In-game semantic version label is missing or invalid.');
 const serviceWorker = await readFile(resolve(root, 'sw.js'), 'utf8');
 const pwa = await readFile(resolve(root, 'js/pwa.js'), 'utf8');
-if (!serviceWorker.includes("const CACHE_NAME = 'the-f1-race-shell-v45'")) {
+if (!serviceWorker.includes("const CACHE_NAME = 'the-f1-race-shell-v46'")) {
   throw new Error('Service worker cache version is missing or invalid.');
 }
 if (!serviceWorker.includes("'./js/circuits.js'")) throw new Error('The circuit engine module is missing from the PWA app shell.');
+if (!html.includes('id="team-screen"') || !html.includes('id="team-button"')) throw new Error('The Team Career entry points are missing.');
+if (!serviceWorker.includes("'./js/team-management.js'") || !serviceWorker.includes("'./js/team-ui.js'") || !serviceWorker.includes("'./js/team-data.js'")) throw new Error('Team Career modules are missing from the PWA app shell.');
 if (!html.includes('id="circuit-select"')) throw new Error('The circuit selector is missing from the start screen.');
 if (!serviceWorker.includes("'./js/race-start.js'")) { throw new Error('The race start gate module is missing from the PWA app shell.'); }
 if (!serviceWorker.includes("'./js/career.js'")) throw new Error('The career module is missing from the PWA app shell.');

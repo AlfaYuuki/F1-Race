@@ -3,6 +3,7 @@ export const DATA_KEYS = Object.freeze([
   'the-f1-race-championship-v1',
   'the-f1-race-weekend-v1',
   'the-f1-race-career-v1',
+  'the-f1-race-team-v1',
   'f1race.platform',
   'f1race.tilt',
   'f1race.tiltInvert'
@@ -97,6 +98,13 @@ function validateCareer(raw) {
     typeof value.team==='string'&&typeof value.driverName==='string';
 }
 
+function validateTeam(raw) {
+  let value;
+  try { value = JSON.parse(raw); } catch { return false; }
+  return isObject(value) && Number.isInteger(value.version) && value.version >= 0 && isObject(value.team) && typeof value.team.name === 'string' &&
+    Number.isFinite(value.funds) && isObject(value.facilities) && isObject(value.drivers) && isObject(value.rd);
+}
+
 function validateEntries(entries) {
   if (!isObject(entries)) return false;
   if (Object.keys(entries).some(key => !DATA_KEYS.includes(key))) return false;
@@ -106,6 +114,7 @@ function validateEntries(entries) {
     if (key === 'the-f1-race-championship-v1' && !validateChampionship(raw)) return false;
     if (key === 'the-f1-race-weekend-v1' && !validateWeekend(raw)) return false;
     if (key === 'the-f1-race-career-v1' && !validateCareer(raw)) return false;
+    if (key === 'the-f1-race-team-v1' && !validateTeam(raw)) return false;
     if (key === 'f1race.platform' && !['android', 'windows'].includes(raw)) return false;
     if ((key === 'f1race.tilt' || key === 'f1race.tiltInvert') && !['0', '1'].includes(raw)) return false;
   }

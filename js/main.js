@@ -7,6 +7,8 @@ import { createDataManager } from './data-manager.js';
 import { createRaceEngineer } from './race-engineer.js';
 import { createRaceWeekend } from './race-weekend.js';
 import { createCareer } from './career.js';
+import { createTeamManagement } from './team-management.js';
+import { createTeamUi } from './team-ui.js';
 import { TOTAL_LAPS, normalizeRaceLaps, getCircuit, listCircuits, isCircuitId, DEFAULT_CIRCUIT } from './track.js';
 import { PLATFORMS, detectPlatform, loadSettings, saveSetting, controlHint } from './platform.js';
 import { formatGap } from './timing.js';
@@ -68,6 +70,8 @@ const raceEngineer = createRaceEngineer();
 const weekend = createRaceWeekend();
 const career = createCareer();
 let careerModeActive = false;
+let teamRaceRound = null;        // Team Career (M32): the round being raced, or null in every other mode
+let teamResultPending = false;
 let activeWeekendSession = null;
 let finishedSessionType = null;
 let raceRewardRecorded = false;
@@ -405,7 +409,7 @@ const game = createGame(canvas, {
     }
     audio.update(rpm, throttle ?? 0, gear, state === 'running', { skid: skid ?? 0, rain: weather?.rain ?? 0 });
     if (state === 'finished') {
-      if (!raceRewardRecorded && !['practice','qualifying'].includes(finishedSessionType)) { const reward=garage.awardCredits(position); raceRewardRecorded=true; document.querySelector('#garage-feedback').textContent='RACE REWARD · CR '+reward.toLocaleString(); renderGarage(); }
+      if (!raceRewardRecorded && teamRaceRound === null && !['practice','qualifying'].includes(finishedSessionType)) { const reward=garage.awardCredits(position); raceRewardRecorded=true; document.querySelector('#garage-feedback').textContent='RACE REWARD · CR '+reward.toLocaleString(); renderGarage(); }
       if (championshipActive && !roundRecorded && !['practice','qualifying'].includes(finishedSessionType)) {
         const season = championship.recordResult(standings);
         roundRecorded = true;
@@ -418,6 +422,7 @@ const game = createGame(canvas, {
       }
       startScreen.classList.remove('hidden');
       applyCircuitUi();
+      if (teamResultPending) { teamResultPending = false; teamRaceRound = null; teamUi.show('standings'); }
       startButton.textContent = 'QUICK RACE ↗';
       championshipButton.classList.remove('hidden');
     }
@@ -449,6 +454,17 @@ const game = createGame(canvas, {
     }
   },
   onFinish: result => {
+    if (teamRaceRound !== null) {
+      const outcome = teamMgmt.recordRaceResult(teamRaceRound, result.standings);
+      if (outcome.ok) {
+        teamUi.setLastRace(outcome);
+        const mine = outcome.rows.find(r => r.id === 'player');
+        document.querySelector('#race-message').textContent = `TEAM ROUND ${outcome.round} COMPLETE · ${mine.status === 'FIN' ? 'P' + mine.position : mine.status} · ${outcome.completed ? 'SEASON COMPLETE' : 'STANDINGS UPDATED'}`;
+        teamUi.say(outcome.events.map(e => e.text).join(' · '), true);
+      } else { teamUi.say(outcome.error); }
+      teamResultPending = true;
+      return;
+    }
     const completedWeekendSession=activeWeekendSession;
     finishedSessionType = result.sessionType;
     if (activeWeekendSession) {
@@ -545,6 +561,7 @@ document.querySelector('#weekend-session-buttons').addEventListener('click', eve
   roundRecorded = false;
   raceRewardRecorded = false;
   game.setCarConfig(garage.getCar());
+  game.setRoster(null); teamRaceRound = null; teamResultPending = false;
   gridPositionSelect.value = String(config.gridPosition);
   startScreen.classList.add('hidden');
   document.querySelector('#race-message').textContent = `ROUND ${weekend.getState().round} · ${config.label}`;
@@ -562,6 +579,7 @@ startButton.addEventListener('click', () => {
   finishedSessionType = null;
   startScreen.classList.add('hidden');
   game.setCarConfig(garage.getCar());
+  game.setRoster(null); teamRaceRound = null; teamResultPending = false;
   game.start(Number(gridPositionSelect.value), { type:'race', laps:normalizeRaceLaps(quickRaceLapsSelect.value, 10), circuit:selectedCircuitId });
 });
 championshipButton.addEventListener('click', () => {
@@ -573,11 +591,32 @@ championshipButton.addEventListener('click', () => {
   finishedSessionType = null;
   startScreen.classList.add('hidden');
   game.setCarConfig(garage.getCar());
+  game.setRoster(null); teamRaceRound = null; teamResultPending = false;
   renderChampionshipSummary();
   document.querySelector('#race-message').textContent = `CHAMPIONSHIP ROUND ${season.round + 1} OF ${championship.rounds}`;
   game.start(Number(gridPositionSelect.value), { type:'race', laps:TOTAL_LAPS, circuit:selectedCircuitId });
 });
 applyCircuitUi();
+// ---- Team Career (M32): a separate mode from Quick Race ----
+const teamMgmt = createTeamManagement();
+const teamScreen = document.querySelector('#team-screen');
+const teamUi = createTeamUi({ team: teamMgmt, root: teamScreen, escapeHtml, getCircuit,
+  onClose: () => { teamUi.hide(); },
+  onStartRace: event => {
+    const rank = teamMgmt.getState().car.rank;
+    teamUi.hide();
+    careerModeActive = false; championshipActive = false; activeWeekendSession = null; finishedSessionType = null; raceRewardRecorded = false;
+    teamRaceRound = event.round; teamResultPending = false;
+    startScreen.classList.add('hidden');
+    game.setCarConfig(teamMgmt.carConfig(garage.getCar()));
+    game.setRoster(teamMgmt.rosterForRace());
+    const circuit = getCircuit(event.circuit);
+    document.querySelector('#race-message').innerHTML = `TEAM CAREER · ROUND ${event.round} · ${circuit.name.toUpperCase()} <span>—</span> ${event.laps} LAP GRAND PRIX`;
+    game.start(Math.max(1, Math.min(20, 2 * rank - 1)), { type: 'race', laps: event.laps, circuit: event.circuit });
+  } });
+teamUi.hide();
+document.querySelector('#team-button').addEventListener('click', () => teamUi.show());
+if (new URLSearchParams(location.search).has('e2e')) window.__team = teamMgmt;   // test hook only
 audioButton.addEventListener('click', () => {
   const enabled = audio.toggle();
   audioButton.classList.toggle('muted', !enabled);

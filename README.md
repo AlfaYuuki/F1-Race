@@ -245,3 +245,19 @@ Baseline: V1.30.6 (`775f0f2`). Five selectable circuits — Fuji, Monaco, Silver
 - **AI** uses the same physics on every circuit; only the driving approach changes (corner pace, braking caution, overtake gap, elevation care, straight-line attack, smoothness).
 - **Track limits** use the circuit's limit with the M29 penalty monitor. **Environments** differ per circuit (surface colours, barriers, trees, stands, backdrop). Circuit selector on the start screen (also on mobile).
 - Service worker cache v45; `circuits.js` is in the PWA shell.
+
+## V1.32.0 — Milestone 32: Team Management & Constructors' Championship
+
+Baseline: V1.31.0 (`f68f59d`). **Team Career** is a separate mode (start screen → TEAM CAREER). Quick Race, the weekend, the old championship and Driver Career are untouched: they start with the stock AI field and the garage car (`game.setRoster(null)`), and the physics R&D hooks are neutral unless a team car is supplied.
+
+- **Engine** (`js/team-management.js`, data in `js/team-data.js`, UI in `js/team-ui.js`): team identity, five facilities (levels 1–5), driver market and contracts, R&D, finances, sponsors, objectives, constructors' championship, AI constructors, season flow and a versioned save (`the-f1-race-team-v1`, schema 1).
+- **Team and drivers**: configurable name/abbreviation/nationality/logo/colours/description. Twelve free agents with ten attributes; two race seats (seat 1 is the car you drive, seat 2 is an AI teammate driven from the driver's attributes: pace, racecraft, overtaking, defence, consistency and wet ability feed the existing AI model). Recruit, renew (final season only), release (buyout), compare, per-driver stats. Drivers grow toward their potential after each race; the training facility speeds this up.
+- **R&D**: 15 projects × 3 tiers in five categories. Each project has a gain and a trade-off (for example downforce costs drag, engine power runs hotter), and is wired to a different part of the simulation: drag, downforce, high-speed grip, weight, fuel burn, engine and brake temperature, pad wear, tyre wear, kerb grip loss, rough-surface upset, contact damage and pit time. Budget level (economy/standard/accelerated), engineers and facility level set cost and speed; research advances after each race. Effects are bounded.
+- **Finance** (integer $K): every transaction is a ledger entry with a unique reference (duplicate payments rejected), discretionary spending can never take the balance below zero, mandatory running costs may overdraw and then block spending until recovered. Income: headquarters grant, prize money, sponsors, objectives, season reward.
+- **Sponsors/objectives**: six sponsor contracts with conditions evaluated on real results; objectives are chosen from the team's strength rank and pay once.
+- **Constructors' championship**: both cars score using the existing points table (top six); DNF/DSQ score nothing; the race is processed once per round; ties are broken by countback. Nine AI constructors with the same R&D catalogue (deterministic, bounded development, own funds and priorities).
+- **Season**: five rounds, one on each circuit, five laps each; rotating calendar between seasons.
+- **Compatibility**: save/backup includes the team key; invalid saves are quarantined under `…-invalid`, newer saves are never overwritten, `reset` needs confirmation and keeps `…-previous`.
+- PWA cache v46 with the three new modules.
+
+Limitations: the human seat's attributes affect only research (technical feedback) and statistics, since the player drives it. Season length is fixed at five rounds. There is no qualifying: the player's grid slot is set from the car's rank.
